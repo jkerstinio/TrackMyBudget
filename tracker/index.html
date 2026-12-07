@@ -237,6 +237,8 @@ const MON = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Ok
 const MONL = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
 const mShort = k => { const { y, m } = parseM(k); return `${MON[m - 1]} ${String(y).slice(2)}`; };
 const mLong = k => { const { y, m } = parseM(k); return `${MONL[m - 1]} ${y}`; };
+// "2026-12-07T08:14:..." -> "7.12. 09:14" (Ortszeit)
+const stampFmt = iso => { const d = new Date(iso); return `${d.getDate()}.${d.getMonth() + 1}. ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const dFmt = s => { const { y, m } = parseM(s.slice(0, 7)); return `${Number(s.slice(8))}. ${MON[m - 1]}. ${y}`; };
 const dRel = s => { const t = todayStr(); if (s === t) return "Heute"; const y = new Date(); y.setDate(y.getDate() - 1); if (s === `${y.getFullYear()}-${pad(y.getMonth() + 1)}-${pad(y.getDate())}`) return "Gestern"; return dFmt(s); };
 const range = (a, b) => { const out = []; for (let k = a; k <= b; k = addM(k, 1)) out.push(k); return out; };
@@ -1671,6 +1673,7 @@ function createFromBank(v, spec, auto) {
     recurring_id: spec.recurring_id ?? null, tag_ids: [...(spec.tag_ids || [])], ext_id: v.id, bank: { amount: v.amount, merchant: v.merchant, key: v.key, purpose: v.purpose } };
   if (v.status === "pending") t.status = "pending";
   if (auto) t.auto = auto;
+  t.booked_at = new Date().toISOString();
   DB.transactions.push(t); DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
   return t;
 }
@@ -1781,7 +1784,7 @@ function processInbox() {
     t = DB.transactions.filter(x => !x.ext_id && !x.split_of && x.account_id === accId && Math.abs(x.amount - it.amount) < 0.005 && nearDate(x.date, it.date, x.recurring_id ? 10 : 3))
       .sort((a, b) => Math.abs(dayDiff(a.date, it.date)) - Math.abs(dayDiff(b.date, it.date)))[0];
     if (t) {
-      linkBank(t, it); t.via = "link"; byExt.set(it.id, t); changed = true;
+      linkBank(t, it); t.via = "link"; t.booked_at = new Date().toISOString(); byExt.set(it.id, t); changed = true;
       // aus deiner eigenen Buchung lernen: Gegenseite -> Kategorie (z. B. Drillisch -> Handyrechnung)
       if (!it.internal && !GENERIC_KEYS.has(it.key) && !DB.bank_rules.some(x => x.key === it.key)) { upsertRule(it.key, { category_id: t.category_id, description: baseDesc(t.description), tag_ids: [...t.tag_ids], ignore: false }); Store.dirty.add("bank_rules"); }
       continue;
@@ -1795,12 +1798,8 @@ function processInbox() {
     const v = enrich(it);
     const rule = DB.bank_rules.find(x => x.key === v.key);
     if (rule?.ignore) { ackAdd(it.id, "ignored"); changed = true; continue; }
-    if (rule && GENERIC_KEYS.has(v.key)) v.suggest = rule.category_id;
-    else if (rule) {
-      const tx = createFromBank(v, { category_id: rule.category_id, description: rule.description || bankDesc(v), tag_ids: rule.tag_ids }, "rule");
-      if (v.paypal) DB.bank_ack.push({ id: v.paypal, kind: "paypal_used", for: it.id, at: todayStr() });
-      byExt.set(it.id, tx); changed = true; continue;
-    }
+    // gelernte Gegenseite: nur Vorschlag (ein Klick), nicht automatisch buchen. Automatisch nur über Wiederkehrend.
+    if (rule) v.suggest = rule.category_id;
     if (!v.suggest) { const r = DB.bank_rules.find(x => x.key === v.key); if (r && !r.ignore) v.suggest = r.category_id; }
     Inbox.queue.push(v);
   }
@@ -1901,7 +1900,9 @@ const qtagAdd = (k, n) => { n = (n || "").trim().replace(/^#/, ""); if (n) qtagC
 // Kategorie für einen Vorschlag wählen: buchen und (optional) als Regel für die Gegenseite merken
 function bookQueued(id, catId, learn) {
   const v = Inbox.queue.find(x => x.id === id); if (!v) return;
-  const tx = createFromBank(v, { category_id: catId, description: bankDesc(v), tag_ids: resolveTags(QTags[v.id] || []).map(x => x.id) }, null);
+  // Vorschlag aus gelernter Gegenseite angenommen: deren Beschreibung und Tags mitnehmen
+  const rule = DB.bank_rules.find(x => x.key === v.key && x.category_id === catId && !GENERIC_KEYS.has(v.key));
+  const tx = createFromBank(v, { category_id: catId, description: rule?.description || bankDesc(v), tag_ids: QTags[v.id] ? resolveTags(QTags[v.id]).map(x => x.id) : [...(rule?.tag_ids || [])] }, null);
   delete QTags[v.id];
   tx.via = "chosen";
   if (v.paypal) DB.bank_ack.push({ id: v.paypal, kind: "paypal_used", for: v.id, at: todayStr() });
@@ -2095,8 +2096,8 @@ PAGES.inbox = function () {
   const cut = (() => { const x = new Date(); x.setDate(x.getDate() - 30); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; })();
   const doneAll = DB.transactions.filter(t => (t.ext_id || t.split_of) && t.date >= cut).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
   const done = doneAll.filter(t => S.bsrc === "auto" ? srcOf(t)[0] === "auto" : S.bsrc === "me" ? srcOf(t)[0] === "me" : true);
-  if (doneAll.length) body += `<div class="panel"><div class="ph" style="margin:0 0 6px"><div><h2>Übernommen <span class="faint">(${doneAll.length} in 30 Tagen)</span></h2><p class="sub">Alles, was von der ING kam. Eine geänderte Kategorie wird für die Gegenseite gemerkt.</p></div>${segHtml("bsrc", S.bsrc || "all", [["all", "Alle"], ["auto", "Automatisch"], ["me", "Von dir"]])}</div>
-    <table><tbody>${done.slice(0, 80).map(t => `<tr><td style="white-space:nowrap">${dFmt(t.date)}</td><td><div class="t-desc">${esc(baseDesc(t.description))}${t.status === "pending" ? ' <span class="pill-p">vorgemerkt</span>' : ""}</div><div class="t-note">${esc(acc(t.account_id)?.name)}${t.bank?.merchant && t.bank.merchant !== baseDesc(t.description) ? " · Bank: " + esc(t.bank.merchant) : ""}</div>${tagLine("tx:" + t.id, t.tag_ids.map(tagName).filter(Boolean), bankTagSug(t.bank?.key, t.category_id).slice(0, 2), cat(t.category_id))}${(() => { const mi = t.bank && !t.split && !t.split_of ? mailInfo({ purpose: t.bank.purpose, amount: bankAmt(t), date: t.date }) : null; return mi ? `<div class="t-note minfo">${ic(mi.kind === "amazon" ? "box" : "mail", 12)}${esc(mi.text.slice(0, 160))}</div>` : ""; })()}</td><td><span class="src ${srcOf(t)[0]}">${srcOf(t)[1]}</span></td>
+  if (doneAll.length) body += `<div class="panel"><div class="ph" style="margin:0 0 6px"><div><h2>Übernommen <span class="faint">(${doneAll.length} in 30 Tagen)</span></h2><p class="sub">Alles, was von der ING kam. Automatisch gebucht wird nur, was zu einer Wiederkehrend-Buchung passt. Eine geänderte Kategorie wird als Vorschlag für die Gegenseite gemerkt.</p></div>${segHtml("bsrc", S.bsrc || "all", [["all", `Alle (${doneAll.length})`], ["auto", `Automatisch (${doneAll.filter(t => srcOf(t)[0] === "auto").length})`], ["me", `Von dir (${doneAll.filter(t => srcOf(t)[0] === "me").length})`]])}</div>
+    <table><tbody>${done.slice(0, 80).map(t => `<tr><td style="white-space:nowrap">${dFmt(t.date)}</td><td><div class="t-desc">${esc(baseDesc(t.description))}${t.status === "pending" ? ' <span class="pill-p">vorgemerkt</span>' : ""}</div><div class="t-note">${esc(acc(t.account_id)?.name)}${t.bank?.merchant && t.bank.merchant !== baseDesc(t.description) ? " · Bank: " + esc(t.bank.merchant) : ""} · <span title="${esc(srcOf(t)[1])}">${esc(srcOf(t)[1])}</span>${t.booked_at ? ` am ${stampFmt(t.booked_at)}` : ""}</div>${tagLine("tx:" + t.id, t.tag_ids.map(tagName).filter(Boolean), bankTagSug(t.bank?.key, t.category_id).slice(0, 2), cat(t.category_id))}${(() => { const mi = t.bank && !t.split && !t.split_of ? mailInfo({ purpose: t.bank.purpose, amount: bankAmt(t), date: t.date }) : null; return mi ? `<div class="t-note minfo">${ic(mi.kind === "amazon" ? "box" : "mail", 12)}${esc(mi.text.slice(0, 160))}</div>` : ""; })()}</td><td><span class="src ${srcOf(t)[0]}">${srcOf(t)[1]}</span></td>
       <td><select data-act="autocat" data-id="${t.id}">${DB.categories.map(c => `<option value="${c.id}"${c.id === t.category_id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select></td><td class="num ${t.amount > 0 ? "pos" : "neg"}"><b>${seur(t.amount)}</b></td>
       <td class="num" style="white-space:nowrap">${t.ext_id || t.split_of ? `<button class="btn ghost sm" data-act="splittx" data-id="${t.split_of || t.id}" title="Aufteilen">${ic("split", 15)}</button>` : ""}${(t.auto || t.via === "chosen") && !t.split && !t.split_of ? `<button class="btn ghost sm" data-act="bankundo" data-id="${t.id}" title="Zuordnung aufheben: zurück in Neue Umsätze">${ic("repeat", 15)}</button>` : ""}<button class="btn ghost sm" data-act="edittx" data-id="${t.id}">${ic("edit", 15)}</button></td></tr>`).join("")}</tbody></table></div>`;
   body += goneHtml + `<datalist id="alltags">${tagsByUsage().map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>`;

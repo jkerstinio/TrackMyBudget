@@ -12,8 +12,8 @@ Der Tracker übernimmt alles auf der Seite **„Neue Umsätze“**.
 | 2 | gebucht, passende vorgemerkte Buchung (Konto, Betrag, ±4 Tage) | wird zu „gebucht“, Kategorie bleibt |
 | 3 | von Hand erfasst (Konto, Betrag, ±3 Tage) | wird verknüpft statt doppelt angelegt |
 | 4 | passt zu fälliger Wiederkehrend-Buchung (±1 %, −10…+6 Tage) | automatisch gebucht, Fälligkeit rückt weiter |
-| 5 | bekannte Gegenseite (gelernte Regel) | automatisch gebucht → Liste „Automatisch gebucht“ |
-| 6 | sonst | „Neue Umsätze“: Kategorie antippen, wird für die Gegenseite gemerkt |
+| 5 | bekannte Gegenseite (gelernte Regel) | „Neue Umsätze“ mit Ein-Klick-Vorschlag „Als … buchen“ (nicht automatisch: ein Händler wie Lidl kann verschiedene Kategorien haben) |
+| 6 | sonst | „Neue Umsätze“: Kategorie wählen, wird als Vorschlag für die Gegenseite gemerkt |
 
 - **PayPal:** Abbuchung „PayPal“ + PayPal-Mail mit gleichem Betrag (±5 Tage) → Händler aus der Mail.
 - **Umbuchungen** zwischen eigenen Konten sind markiert. „Umbuchung ignorieren“ blendet nur diese eine Buchung aus (es wird keine Regel gelernt).
@@ -44,7 +44,7 @@ Statt im lokalen Ordner können die Daten in Google Drive liegen. Dann öffnet m
 - Tracker öffnen, „Neue Umsätze“ abarbeiten. Die Seite liest `bank_inbox.json` beim Öffnen, beim Zurückkehren ins Fenster und alle 2 Minuten neu.
 - Meldet der Tracker **„Die ING möchte eine Freigabe“** (meist alle 90 Tage): `abrufen.cmd` starten und in der ING-App bestätigen.
 - **Aufteilen:** Bei jeder ING-Buchung (Neue Umsätze, Übernommen, Transaktionsliste, Bearbeiten) gibt es „Aufteilen“: weitere Positionen eintragen, die erste rechnet sich als Rest, „+“ bzw. „Pfand-Rückgabe“ für Einnahmen. Gespeichert wird erst, wenn die Summe dem Bankbetrag entspricht.
-- Kategorie einer Bankbuchung später ändern (Bearbeiten oder in „Automatisch gebucht“) → die Regel für die Gegenseite wird angepasst.
+- Kategorie einer Bankbuchung später ändern (Bearbeiten oder in „Übernommen“) → der Vorschlag für die Gegenseite wird angepasst. Jede Zuordnung hat einen Zeitstempel; die Reiter „Automatisch“ und „Von dir“ trennen Wiederkehrend-Buchungen von eigenen Zuordnungen.
 
 ## Dateien
 
