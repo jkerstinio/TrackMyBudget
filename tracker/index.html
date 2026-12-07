@@ -792,7 +792,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.07-3";
+const APP_VERSION = "2026.12.07-4";
 const Update = {
   latest: null,
   async check() {
@@ -903,7 +903,7 @@ PAGES.transactions = function () {
   <select data-act="catfilter"><option value="">Alle Kategorien</option>${DB.categories.map(c => `<option value="${c.id}"${String(c.id) === String(S.cat) ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
   <select data-act="tagfilter"><option value="">Alle Tags</option>${tagsByUsage().map(t => `<option value="${esc(t.name)}"${t.name === S.tag ? " selected" : ""}>#${esc(t.name)}</option>`).join("")}</select>
   <span class="sp"></span>${segHtml("typefilter", S.type, [["all", "Alle"], ["in", "Einnahmen"], ["out", "Ausgaben"]])}</div>
-  ${selected.size ? `<div class="toolbar"><b>${selected.size} ausgewählt</b><select data-act="bulkcat"><option value="">Kategorie ändern …</option>${DB.categories.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select><button class="btn sm danger" data-act="bulkdel">${ic("trash", 14)}Löschen</button><button class="btn sm ghost" data-act="bulkclear">Auswahl aufheben</button></div>` : ""}
+  ${selected.size ? `<div class="toolbar"><b>${selected.size} ausgewählt</b><select data-act="bulkcat"><option value="">Kategorie ändern …</option>${DB.categories.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>${bulkTagTools()}<button class="btn sm danger" data-act="bulkdel">${ic("trash", 14)}Löschen</button><button class="btn sm ghost" data-act="bulkclear">Auswahl aufheben</button></div>` : ""}
   <div class="panel" style="padding:8px 18px"><table><thead><tr><th style="width:26px"><input type="checkbox" data-act="selall"${shown.length && shown.every(t => selected.has(t.id)) ? " checked" : ""}></th><th>Datum ▾</th><th>Beschreibung</th><th>Kategorie</th><th>Konto</th><th>Tags</th><th>Wiederkehrend</th><th class="num">Betrag</th><th></th></tr></thead><tbody>
   ${shown.map(t => { const c = cat(t.category_id), r = recId[t.recurring_id]; return `<tr class="${selected.has(t.id) ? "sel" : ""}"><td><input type="checkbox" data-act="selrow" data-id="${t.id}"${selected.has(t.id) ? " checked" : ""}></td>
     <td style="white-space:nowrap">${dFmt(t.date)}</td><td><div class="t-desc">${esc(baseDesc(t.description))}${t.status === "pending" ? ' <span class="pill-p">vorgemerkt</span>' : ""}${t.ext_id || t.split_of ? ' <span class="pill-ing" title="von der ING abgerufen">ING</span>' : ""}</div>${t.note ? `<div class="t-note">${esc(t.note.split("\n").slice(0, 2).join(" · "))}${t.note.split("\n").length > 2 ? " …" : ""}</div>` : ""}</td>
@@ -1941,6 +1941,29 @@ function tagLine(k, tags, sug, c) {
   return `<div class="qtags" style="${hueStyle(c)}"><span class="qth">${ic("hash", 13)}</span>${tags.map(t => `<span class="tagc big sm">#${esc(t)}<button type="button" data-act="qtagrm" data-k="${esc(k)}" data-v="${esc(t)}" title="Tag entfernen">${ic("x", 11, 2.4)}</button></span>`).join("")}
     <input class="qtin" id="qt-${esc(k)}" data-k="${esc(k)}" list="alltags" placeholder="${tags.length ? "weiterer Tag…" : "Tag hinzufügen…"}" autocomplete="off">${s.map(n => `<button type="button" class="tagc sug sm" data-act="qtagadd" data-k="${esc(k)}" data-v="${esc(n)}">+ #${esc(n)}</button>`).join("")}</div>`;
 }
+/* ----- Tags für mehrere Buchungen auf einmal (Transaktionen: Auswahl) ----- */
+function bulkTagTools() {
+  const n = {}; for (const t of DB.transactions) if (selected.has(t.id)) for (const id of t.tag_ids) n[id] = (n[id] || 0) + 1;
+  const present = Object.keys(n).map(Number).filter(tagName).sort((a, b) => n[b] - n[a]);
+  return `<span style="display:inline-flex;gap:4px;align-items:center"><input id="bulktag" list="alltags" placeholder="Tag hinzufügen …" style="width:150px"><button class="btn sm" data-act="bulktagadd">${ic("plus", 14)}Tag</button></span>
+    ${present.length ? `<select data-act="bulktagrm"><option value="">Tag entfernen …</option>${present.map(id => `<option value="${id}">#${esc(tagName(id))} (${n[id]})</option>`).join("")}</select>` : ""}
+    <datalist id="alltags">${tagsByUsage().map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>`;
+}
+function bulkTag(fn) {
+  let c = 0;
+  for (const t of DB.transactions) {
+    if (!selected.has(t.id)) continue;
+    const before = t.tag_ids.join(","), tg = resolveTags(fn(t.tag_ids.map(tagName).filter(Boolean)));
+    t.tag_ids = tg.map(x => x.id); t.description = withTags(t.description, tg.map(x => x.name));
+    if (t.tag_ids.join(",") !== before) c++;
+  }
+  Store.touch("transactions", "tags"); return c;
+}
+function bulkTagAdd() {
+  const inp = $("#bulktag"), name = inp?.value.trim().replace(/^#/, ""); if (!name) return;
+  const c = bulkTag(l => l.some(x => x.toLowerCase() === name.toLowerCase()) ? l : [...l, name]);
+  toast(`#${name} bei ${c} ${c === 1 ? "Buchung" : "Buchungen"} hinzugefügt`);
+}
 function qtagChange(k, fn) {
   if (k.startsWith("tx:")) {
     const t = DB.transactions.find(x => x.id === Number(k.slice(3))); if (!t) return;
@@ -2228,6 +2251,7 @@ document.addEventListener("click", async e => {
       case "selall": { const list = txFiltered().slice(0, S.limit); el.checked ? list.forEach(t => selected.add(t.id)) : list.forEach(t => selected.delete(t.id)); render(); break; }
       case "selrow": el.checked ? selected.add(id) : selected.delete(id); render(); break;
       case "bulkclear": selected.clear(); render(); break;
+      case "bulktagadd": bulkTagAdd(); break;
       case "bulkdel": trashTx([...selected]); selected.clear(); break;
       case "typefilter": S.type = v; saveUI(); render(); break;
       case "catview": S.catView = v; saveUI(); render(); break;
@@ -2267,6 +2291,7 @@ document.addEventListener("click", async e => {
 });
 // Tag-Eingabe an Bankbuchungen: Enter oder Komma übernimmt, Auswahl aus der Liste ebenfalls
 document.addEventListener("keydown", e => {
+  if (e.target.id === "bulktag" && e.key === "Enter") { e.preventDefault(); bulkTagAdd(); return; }
   if (!e.target.classList?.contains("qtin")) return;
   if (e.key === "Enter" || e.key === ",") { e.preventDefault(); const k = e.target.dataset.k, val = e.target.value; e.target.value = ""; qtagAdd(k, val); }
   else if (e.key === "Backspace" && !e.target.value) { const k = e.target.dataset.k; qtagChange(k, l => l.slice(0, -1)); }
@@ -2290,6 +2315,7 @@ document.addEventListener("change", e => {
     case "catfilter": S.cat = el.value; break;
     case "tagfilter": S.tag = el.value; break;
     case "atag": S.atag = el.value; break;
+    case "bulktagrm": { if (!el.value) return; const name = tagName(Number(el.value)); const c = bulkTag(l => l.filter(x => x !== name)); toast(`#${name} bei ${c} ${c === 1 ? "Buchung" : "Buchungen"} entfernt`); return; }
     case "bulkcat": { if (!el.value) return; DB.transactions.forEach(t => { if (selected.has(t.id)) t.category_id = Number(el.value); }); selected.clear(); Store.touch("transactions"); return; }
     case "bankcatsel": if (el.value) { bookQueued(el.dataset.v, Number(el.value), true); toast("Gebucht und gemerkt"); } return;
     case "autocat": { const t = DB.transactions.find(x => x.id === Number(el.dataset.id)); if (!t) return; t.category_id = Number(el.value); t.reviewed = true; if (t.bank?.key && !t.split && !t.split_of && !t.recurring_id && !t.bank.key.startsWith("iban:")) upsertRule(t.bank.key, { category_id: t.category_id, ignore: false }); Store.touch("transactions", "bank_rules"); return; }
