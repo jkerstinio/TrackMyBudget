@@ -1739,6 +1739,8 @@ function processInbox() {
   if (back2.length) { DB.bank_ack = DB.bank_ack.filter(a => !back2.includes(a)); Store.dirty.add("bank_ack"); }
   const back = DB.transactions.filter(t => t.auto === "rule" && t.bank && GENERIC_KEYS.has(t.bank.key) && !t.split);
   if (back.length) { DB.transactions = DB.transactions.filter(t => !back.includes(t)); Store.dirty.add("transactions"); }
+  // früher gelernte "Umbuchung immer ignorieren"-Regeln entfernen: Ignorieren gilt nur noch für die eine Buchung
+  if (DB.bank_rules.some(x => x.ignore)) { DB.bank_rules = DB.bank_rules.filter(x => !x.ignore); Store.dirty.add("bank_rules"); }
   // ältere Verknüpfungen ohne Herkunft nachtragen: Beschreibung = Bankname -> von dir per Kategorie zugeordnet
   for (const t of DB.transactions) if (t.ext_id && !t.auto && !t.via && t.bank) t.via = baseDesc(t.description) === t.bank.merchant ? "chosen" : "link";
   const since = bankSince(); if (!since) return;
@@ -1895,10 +1897,10 @@ function bookQueued(id, catId, learn) {
   Store.touch("transactions", "bank_rules", "bank_ack"); processInbox();
   return tx;
 }
-function ignoreQueued(id, learn) {
+// nur diese eine Buchung ausblenden, keine Regel lernen; erst aus der Liste nehmen, dann speichern (touch zeichnet neu)
+function ignoreQueued(id) {
   const v = Inbox.queue.find(x => x.id === id); if (!v) return;
-  ackAdd(v.id, "ignored"); if (learn) upsertRule(v.key, { ignore: true, category_id: null });
-  Store.touch("bank_ack", "bank_rules"); processInbox();
+  ackAdd(v.id, "ignored"); processInbox(); Store.touch("bank_ack");
 }
 async function inboxFile(name) {
   if (Store.mode === "drive") return Drive.blob("receipts", name);
@@ -2027,7 +2029,7 @@ PAGES.inbox = function () {
         <small>${dFmt(v.date)}${v.purpose ? " · " + esc(v.purpose.slice(0, 90)) : ""}</small>${v.info ? `<small class="minfo">${ic(v.info.kind === "amazon" ? "box" : "mail", 13)}<b>${esc(v.info.label)}</b> ${esc(v.info.text.slice(0, 220))}</small>` : ""}</div><div class="bqa ${v.amount > 0 ? "pos" : "neg"}">${seur(v.amount)}</div></div>
       ${tagLine(v.id, QTags[v.id] || [], bankTagSug(v.key, v.suggest), cat(v.suggest))}
       <div class="bqc">${many ? `<button class="btn sm primary" data-act="banksplit" data-v="${esc(v.id)}" title="Jeden Artikel einer eigenen Kategorie zuordnen">${ic("split", 14)}${v.info.items.length} Artikel aufteilen</button><span class="or">oder alles in</span>` : ""}${catPick(v)}<span class="sp"></span>
-      ${many ? "" : `<button class="btn" data-act="banksplit" data-v="${esc(v.id)}" title="Auf mehrere Kategorien verteilen">${ic("split", 15)}Aufteilen</button>`}<button class="btn" data-act="bankedit" data-v="${esc(v.id)}" title="Beschreibung, Datum, Tags ändern und dann buchen">${ic("edit", 15)}Bearbeiten</button><button class="btn" data-act="bankignore" data-v="${esc(v.id)}" title="Nicht übernehmen; bei Umbuchungen künftig automatisch">${ic("x", 15)}${v.internal ? "Umbuchung ignorieren" : "Ignorieren"}</button></div></div>`; };
+      ${many ? "" : `<button class="btn" data-act="banksplit" data-v="${esc(v.id)}" title="Auf mehrere Kategorien verteilen">${ic("split", 15)}Aufteilen</button>`}<button class="btn" data-act="bankedit" data-v="${esc(v.id)}" title="Beschreibung, Datum, Tags ändern und dann buchen">${ic("edit", 15)}Bearbeiten</button><button class="btn" data-act="bankignore" data-v="${esc(v.id)}" title="Nicht übernehmen. Gilt nur für diese eine Buchung.">${ic("x", 15)}${v.internal ? "Umbuchung ignorieren" : "Ignorieren"}</button></div></div>`; };
   const stepsAt = body.length;
   if (Inbox.queue.length) {
     const groups = multi ? [...new Set(Inbox.queue.map(v => v.account))].map(a => [a, Inbox.queue.filter(v => v.account === a)]) : [[null, Inbox.queue]];
@@ -2085,7 +2087,7 @@ document.addEventListener("click", async e => {
       case "bankcat": bookQueued(v, id, true); toast("Gebucht und gemerkt"); break;
       case "qtagadd": qtagAdd(el.dataset.k, v); break;
       case "qtagrm": qtagChange(el.dataset.k, l => l.filter(t => t !== v)); break;
-      case "bankignore": { const q = Inbox.queue.find(x => x.id === v); ignoreQueued(v, !!q?.internal); toast(q?.internal ? "Umbuchung ignoriert, künftig automatisch" : "Ignoriert"); break; }
+      case "bankignore": ignoreQueued(v); toast("Ignoriert"); break;
       case "bankedit": { const q = Inbox.queue.find(x => x.id === v); if (!q) break; const c = q.amount > 0 ? catByName("Einnahmen") : DB.categories.find(c => !["Einnahmen", "Depot", "Investieren"].includes(c.name)); const tx = bookQueued(v, (c || DB.categories[0]).id, false); if (tx) txDialog(tx); break; }
       case "inboxreceipt": openInboxReceipt(v); break;
       case "receiptdone": { const r = Inbox.receipts.find(x => x.id === v); ackSiblings(r); discard(v, "receipt_done", r ? { title: r.subject || r.file, from: r.from, date: r.date, gm_id: r.gm_id } : {}); closeDialog(); break; }
