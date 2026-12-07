@@ -287,6 +287,15 @@ def run(interactive: bool) -> int:
     data = data_dir(cfg)
     if not data.exists():
         sys.exit(f"Datenordner nicht gefunden: {data}")
+    # Von Hand gestartet: Fortschritt im Fenster zeigen (Einträge des Sammlers, ohne die FinTS-Dialogmeldungen)
+    step = (lambda m: print(m, flush=True)) if interactive else (lambda m: None)
+    if interactive and not any(getattr(h, "_tmb_console", False) for h in log.handlers):
+        con = logging.StreamHandler(sys.stdout)
+        con.setLevel(logging.INFO)
+        con.setFormatter(logging.Formatter("    %(message)s"))
+        con._tmb_console = True
+        log.addHandler(con)
+    step("Hole Tracker-Daten aus Google Drive …")
     # Tracker-Daten aus Drive holen (bank_ack.json braucht der Sammler, der Rest ist lokale Sicherung)
     drv, drive_status = None, "aus"
     try:
@@ -309,6 +318,7 @@ def run(interactive: bool) -> int:
              "accounts": prev.get("accounts", []), "items": prev.get("items", []), "depot": prev.get("depot"),
              "bank_at": prev.get("bank_at"), "mail": prev.get("mail", {"status": "nicht eingerichtet"})}
     code = 0
+    step("Frage die ING ab …")
     try:
         bank = fetch_bank(cfg, interactive)
         inbox.update(accounts=bank["accounts"], items=bank["items"], bank_at=inbox["run_at"])
@@ -322,6 +332,7 @@ def run(interactive: bool) -> int:
         inbox.update(status="error", message=f"Bank: {e}")
         log.error("Bank-Fehler: %s\n%s", e, traceback.format_exc())
         code = 1
+    step("Durchsuche Gmail nach Belegen …")
     try:
         inbox["mail"] = fetch_mail(cfg, data, ack)
     except Exception as e:  # noqa: BLE001
@@ -330,6 +341,7 @@ def run(interactive: bool) -> int:
     inbox["drive"] = drive_status
     write_json_atomic(inbox_path, inbox)
     if drv:
+        step("Lade Ergebnis nach Google Drive hoch …")
         try:
             up, gone = drv.push(data)
             log.info("Drive: Inbox hochgeladen, Belege +%d −%d", up, gone)
