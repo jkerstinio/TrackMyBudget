@@ -792,7 +792,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.07-2";
+const APP_VERSION = "2026.12.07-3";
 const Update = {
   latest: null,
   async check() {
@@ -2162,7 +2162,7 @@ PAGES.inbox = function () {
 /* ============================ Ereignisse ============================ */
 document.addEventListener("click", async e => {
   // Google-Anmeldung gilt eine Stunde: kurz vor Ablauf beim nächsten Klick still erneuern (Popup braucht einen Klick)
-  if (Store.mode === "drive" && Drive.token && Drive.exp - Date.now() < 10 * 60e3 && !Drive.renewing) { Drive.renewing = true; Drive.signIn().catch(() => { }).finally(() => { Drive.renewing = false; }); }
+  if (Store.mode === "drive" && (Drive.token || Store.errKind === "auth") && Drive.exp - Date.now() < 30 * 60e3 && !Drive.renewing) { Drive.renewing = true; (Store.errKind === "auth" ? Store.reauth() : Drive.signIn()).catch(() => { }).finally(() => { Drive.renewing = false; }); }
   if (gfOpen && !e.target.closest(".gfi")) { gfOpen = null; render(); }
   const el = e.target.closest("[data-act]"); if (!el) return;
   if (["INPUT", "SELECT"].includes(el.tagName) && el.type !== "checkbox") return;
@@ -2184,7 +2184,7 @@ document.addEventListener("click", async e => {
       case "maildone": { const w = waitingMail().find(x => x.id === v); discard(v, "mail_done", w ? { title: w.title, from: w.kind, date: w.date, amount: w.amount } : {}); break; }
       case "restore": restoreAck(v); toast("Wiederhergestellt"); break;
       case "inboxhelp": inboxHelp(); break;
-      case "appreload": location.reload(); break;
+      case "appreload": if (Store.mode === "drive" && Drive.exp - Date.now() < 50 * 60e3) { try { await Drive.signIn(); } catch { } } location.reload(); break;
       case "collectorguide": collectorGuide(); break;
       case "inboxreload": await loadInbox(true); toast("Neu eingelesen"); break;
       case "banksince": { const val = $("#sinceInp")?.value; if (!val) break; DB.bank_ack = DB.bank_ack.filter(a => a.kind !== "since"); DB.bank_ack.push({ id: val, kind: "since", at: todayStr() }); processInbox(); Store.touch("bank_ack"); break; }
