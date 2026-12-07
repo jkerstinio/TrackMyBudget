@@ -166,6 +166,16 @@ dialog::backdrop{background:rgba(20,20,25,.45)}
 .gfp .row:hover{background:var(--hover)}.gfp .row.on{background:var(--accent-soft);color:var(--accent)}
 .gfp .seg{display:flex}.gfp .seg button{flex:1;padding:6px 8px;font-size:12px}
 .gfp input[type=month]{padding:7px 9px;font-size:12.5px;flex:1}
+.fbar .gfi{min-width:200px}.fbar .gfc{padding:7px 12px}
+.ddp{min-width:310px;max-height:440px;overflow:auto;gap:6px}
+.ddp .ddq{padding:7px 10px;font-size:13px}
+.ddr{display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer}
+.ddr:hover{background:var(--hover)}.ddr input{margin:0}.ddr .s{margin-left:auto;color:var(--text-faint);font-weight:500;font-size:12px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none}
+.ddsep{border-top:1px solid var(--border);margin:4px 0}
+.achips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:-4px 0 14px;font-size:12.5px}
+.achip{display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 10px;border-radius:99px;background:var(--accent-soft);color:var(--accent);font-size:12.5px;font-weight:700;border:0}
+.achip:hover{filter:brightness(.95)}.achip .x{opacity:.65;font-size:14px;line-height:1}
 .typerow{display:flex;flex-wrap:wrap;gap:10px}
 .tb{padding:13px 16px;border-radius:12px;border:1.5px solid var(--border);background:var(--surface);font-weight:700;font-size:13.5px;display:inline-flex;align-items:center;gap:7px;flex:1;justify-content:center;white-space:nowrap}
 .tb:hover{border-color:var(--text-faint)}
@@ -501,6 +511,7 @@ const Drive = {
 const S = Object.assign({ view: "overview", account: "weighted", rmode: "months", months: 12, year: String(new Date().getFullYear()), from: "", to: "", inclInv: false, inclDepot: false,
   search: "", cat: "", tag: "", type: "all", bview: "month", bsort: "name", catView: "month", cats: [], rcat: "all", hunit: "pct", fixmode: "all", atag: "", tsort: "usage", limit: 100 },
   (() => { try { return JSON.parse(localStorage.getItem("tmb-ui") || "{}"); } catch { return {}; } })());
+if (!Array.isArray(S.atags)) S.atags = S.atag ? [S.atag] : [];
 const saveUI = () => { try { localStorage.setItem("tmb-ui", JSON.stringify(S)); } catch { } };
 const cat = id => DB.categories.find(c => c.id === id);
 const acc = id => DB.accounts.find(a => a.id === id);
@@ -561,7 +572,8 @@ function monthly(months) {
   for (const t of DB.transactions) {
     const m = t.date.slice(0, 7); if (!set.has(m) || t.date > today || isExcluded(t)) continue;
     if (S.view === "analytics" && !isIncome(t) && !fixOk(t)) continue;
-    if (S.atag && S.view === "analytics" && !t.tag_ids.map(tagName).includes(S.atag)) continue;
+    if (S.view === "analytics" && S.atags.length && !t.tag_ids.some(i => S.atags.includes(tagName(i)))) continue;
+    if (S.view === "analytics" && S.cats.length && !isIncome(t) && !S.cats.includes(t.category_id)) continue;
     const a = amt(t); if (a == null) continue;
     if (isIncome(t)) out[m].income += a; else out[m].spent[t.category_id] = (out[m].spent[t.category_id] || 0) - a;
   }
@@ -792,7 +804,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.07-8";
+const APP_VERSION = "2026.12.07-9";
 const Update = {
   latest: null,
   async check() {
@@ -1412,6 +1424,36 @@ function rateChart(months, rates) {
   ${rates.map((v, i) => v == null ? "" : `<rect x="${p.l + i * bw + bw * .2}" y="${Math.min(Y(v), Y(0))}" width="${bw * .6}" height="${Math.abs(Y(v) - Y(0))}" fill="${v >= 0 ? "var(--positive)" : "var(--negative)"}" rx="2"><title>${mShort(months[i])}: ${Math.round(v)} %</title></rect>`).join("")}
   ${months.map((m, i) => months.length > 14 && i % 2 ? "" : `<text x="${p.l + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${MON[parseM(m).m - 1]}</text>`).join("")}</svg>`;
 }
+// Filterleiste der Auswertung: Kategorien und Tags als Auswahllisten mit Suche, aktive Filter als Chips
+let ddQ = "";
+function analyticsFilter(months) {
+  const all = (() => { const keep = S.cats; S.cats = []; const d = monthly(months); S.cats = keep; return d; })();
+  const sums = {}; for (const m of months) for (const [c, v] of Object.entries(all[m].spent)) sums[c] = (sums[c] || 0) + v;
+  const cats = DB.categories.filter(c => !isIncome({ category_id: c.id }) && c.name !== "Investieren" && c.name !== "Depot").sort((a, b) => (sums[b.id] || 0) - (sums[a.id] || 0) || a.name.localeCompare(b.name));
+  const cnt = {}; for (const t of DB.transactions) for (const i of t.tag_ids) cnt[i] = (cnt[i] || 0) + 1;
+  const tags = tagsByUsage().filter(t => cnt[t.id]), sel = S.cats.filter(id => cat(id)), q = ddQ.toLowerCase();
+  const hide = n => q && !n.toLowerCase().includes(q) ? ' style="display:none"' : "";
+  const search = ph => `<input class="ddq" id="ddq" data-act="ddq" placeholder="${ph}" value="${esc(ddQ)}" autocomplete="off">`;
+  const catLabel = sel.length ? (sel.length === 1 ? cat(sel[0]).name : sel.length + " gewählt") : "alle";
+  const tagLabel = S.atags.length ? (S.atags.length === 1 ? "#" + S.atags[0] : S.atags.length + " gewählt") : "alle";
+  const catPanel = `<div class="gfp ddp">${search("Kategorie suchen …")}
+    ${cats.map(c => `<label class="ddr" data-q="${esc(c.name)}"${hide(c.name)}><input type="checkbox" data-act="togcat" data-id="${c.id}"${sel.includes(c.id) ? " checked" : ""}><span class="dot" style="background:${colorOf(c)}"></span>${esc(c.name)}<span class="s">${sums[c.id] ? eur0(sums[c.id]) : "–"}</span></label>`).join("")}
+    <div class="ddsep"></div>
+    <label class="ddr"><input type="checkbox" data-act="inclinv"${S.inclInv ? " checked" : ""}>Investieren einbeziehen</label>
+    <label class="ddr"><input type="checkbox" data-act="incldepot"${S.inclDepot ? " checked" : ""}>Depot einbeziehen</label>
+    <div><button class="btn sm" data-act="clearcats">Alle Kategorien</button></div></div>`;
+  const tagPanel = `<div class="gfp ddp">${search("Tag suchen …")}
+    ${tags.map(t => `<label class="ddr" data-q="${esc(t.name)}"${hide(t.name)}><input type="checkbox" data-act="togtag" data-v="${esc(t.name)}"${S.atags.includes(t.name) ? " checked" : ""}>#${esc(t.name)}<span class="s">${cnt[t.id]}×</span></label>`).join("") || '<span class="faint">Noch keine Tags</span>'}
+    <div class="sub" style="margin:4px 0 0">Mehrere Tags: Buchungen mit mindestens einem davon.</div>
+    <div><button class="btn sm" data-act="cleartags">Alle Tags</button></div></div>`;
+  const dd = (key, label, panel) => `<div class="gfi"><button class="gfc${gfOpen === key ? " open" : ""}" data-act="gfopen" data-v="${key}"><span>${label}</span>${ic("chevron", 13, 2.2)}</button>${gfOpen === key ? panel : ""}</div>`;
+  const chips = [...sel.map(id => `<button class="achip" data-act="togcat" data-id="${id}" title="Entfernen"><span class="dot" style="background:${colorOf(cat(id))}"></span>${esc(cat(id).name)}<span class="x">×</span></button>`),
+    ...S.atags.map(n => `<button class="achip" data-act="togtag" data-v="${esc(n)}" title="Entfernen">#${esc(n)}<span class="x">×</span></button>`),
+    ...(S.inclInv ? [`<button class="achip" data-act="inclinv" title="Entfernen">mit Investieren<span class="x">×</span></button>`] : []),
+    ...(S.inclDepot ? [`<button class="achip" data-act="incldepot" title="Entfernen">mit Depot<span class="x">×</span></button>`] : [])];
+  return `<div class="fchips fbar">${dd("acats", "Kategorien: " + esc(catLabel), catPanel)}${dd("atags", "Tags: " + esc(tagLabel), tagPanel)}<span class="faint" style="font-size:12.5px;margin-left:8px">Kosten:</span>${segHtml("fixmode", S.fixmode, [["all", "Alle"], ["var", "Variabel"], ["fix", "Fix"]])}</div>
+  ${chips.length ? `<div class="achips"><span class="faint">Aktiv:</span>${chips.join("")}${chips.length > 1 ? '<button class="btn ghost sm" data-act="fltreset">Alle zurücksetzen</button>' : ""}</div>` : ""}`;
+}
 PAGES.analytics = function () {
   const [from, to] = bounds(), months = range(from, to), data = monthly(months), idx = buildIndex(), first = firstMap(), cur = nowM();
   const done = months.filter(m => m < cur), tot = months.map(m => totalSpent(data[m])), inc = sum(months.map(m => data[m].income)), exp = sum(tot);
@@ -1432,14 +1474,12 @@ PAGES.analytics = function () {
   const drift = lastFull ? usedCats.map(c => { const a = mean(before.map(m => data[m].spent[c.id] || 0)), v = data[lastFull].spent[c.id] || 0; return { c, a, v, d: v - a }; }).filter(x => before.length && Math.abs(x.d) >= 20 && (x.a === 0 || Math.abs(x.d) / x.a >= .3)).sort((a, b) => Math.abs(b.d) - Math.abs(a.d)).slice(0, 7) : [];
   const rates = months.map(m => data[m].income > 0 ? (data[m].income - totalSpent(data[m])) / data[m].income * 100 : null);
   return head("Auswertung", `Entwicklung deiner Ausgaben über Zeit · ${rangeLabel()}`)
-    + `<div class="fchips"><select data-act="atag"><option value="">Alle Tags</option>${tagsByUsage().map(t => `<option value="${esc(t.name)}"${t.name === S.atag ? " selected" : ""}>#${esc(t.name)}</option>`).join("")}</select>
-    ${fchip("inclinv", S.inclInv, "Investieren " + (S.inclInv ? "eingeblendet" : "ausgeblendet"))}${fchip("incldepot", S.inclDepot, "Depot " + (S.inclDepot ? "eingeblendet" : "ausgeblendet"))}<span class="faint" style="font-size:12.5px;margin-left:8px">Kosten:</span>${segHtml("fixmode", S.fixmode, [["all", "Alle"], ["var", "Variabel"], ["fix", "Fix"]])}</div>
-  <div class="cards compact">${card("up", "", "Einnahmen", eur0(inc), `${months.length} Monate`, "pos")}${card("down", "", "Ausgaben", eur0(exp), `${months.length} Monate`, "neg")}${card("chart", "", "Sparquote", inc ? Math.round((inc - exp) / inc * 100) + " %" : "–", "(Einnahmen − Ausgaben) / Einnahmen")}
+    + analyticsFilter(months) + `
+  <div class="cards compact">${card("up", "", "Einnahmen", eur0(inc), `${months.length} Monate`, "pos")}${card("down", "", "Ausgaben", eur0(exp), `${months.length} Monate`, "neg")}${card("chart", "", "Sparquote", inc && !catSet.length ? Math.round((inc - exp) / inc * 100) + " %" : "–", catSet.length ? "nur ohne Kategorie-Filter" : "(Einnahmen − Ausgaben) / Einnahmen")}
     ${card("chart", "", "Ø Ausgaben / Monat", eur0(mean((done.length ? done : months).map(m => totalSpent(data[m])))), done.length ? "ohne laufenden Monat" : "")}
     ${card("target", "", "Budgets eingehalten", tcells.length ? `${kept} von ${tcells.length}` : "–", "Monate mit Gesamtbudget ≤ 100 %")}${card("target", "", "Ø Auslastung", tcells.length ? Math.round(avgPct) + " %" : "–", saved >= 0 ? `${eur0(saved)} unter Budget` : `${eur0(-saved)} über Budget`, avgPct > 100 ? "neg" : "")}
     ${card("target", "", "Höchste Auslastung", worst ? Math.round(worst.v) + " %" : "–", worst ? esc(worst.c.name) : "")}</div>
-  <div class="panel"><h2>Entwicklung je Kategorie</h2><p class="sub">Kategorien anklicken: dann mit Budget-Ziel, Jahresziel-Linie und Prognose</p>
-    <div class="fchips">${usedCats.map(c => fchip("togcat", catSet.includes(c.id), esc(c.name), `data-id="${c.id}"`)).join("")}${catSet.length ? fchip("clearcats", false, "Auswahl zurücksetzen") : ""}</div>
+  <div class="panel"><h2>Entwicklung je Kategorie</h2><p class="sub">${catSet.length ? "Gewählte Kategorien mit Budget-Ziel, Jahresziel-Linie und Prognose" : "Oben unter „Kategorien“ wählen: dann mit Budget-Ziel, Jahresziel-Linie und Prognose"}</p>
     ${catSet.length ? targetChart(months, data, idx, first, catSet) : stackedChart(months, data, usedCats)}</div>
   <div class="panel"><h2>Budget-Analyse</h2><div class="ph" style="margin-bottom:6px"><p class="sub" style="margin:0">Auslastung je Monatsbudget (letzte 12 Monate des Zeitraums), gegen das heutige Budget</p>${segHtml("hunit", S.hunit, [["pct", "in %"], ["eur", "in €"]])}</div>${heatmap(shownM, mx)}</div>
   ${rhythmPanel(first)}
@@ -2236,7 +2276,7 @@ document.addEventListener("click", async e => {
   if (gfOpen && !e.target.closest(".gfi")) { gfOpen = null; render(); }
   const el = e.target.closest("[data-act]"); if (!el) return;
   if (["INPUT", "SELECT"].includes(el.tagName) && el.type !== "checkbox") return;
-  if (el.tagName === "INPUT" && !["selall", "selrow"].includes(el.dataset.act)) return;
+  if (el.tagName === "INPUT" && !["selall", "selrow", "togcat", "togtag", "inclinv", "incldepot"].includes(el.dataset.act)) return;
   if (el.dataset.act === "edittx" && el.classList.contains("it") && e.target.closest("button")) return;
   const a = el.dataset.act, id = Number(el.dataset.id), v = el.dataset.v;
   try {
@@ -2276,7 +2316,7 @@ document.addEventListener("click", async e => {
       case "autook": DB.transactions.forEach(t => { if (t.auto) t.reviewed = true; }); Store.touch("transactions"); break;
       case "clearbankrules": if (confirm("Alle gelernten Gegenseiten löschen?")) { DB.bank_rules = []; Store.touch("bank_rules"); } break;
       case "deldepot": { const s = DB.depot_values.find(x => x.id === id); if (s && confirm("Stand vom " + dFmt(s.date) + " löschen" + (s.tx_id != null ? " (die zugehörige Rendite-Buchung wird auch entfernt)" : "") + "?")) { removeDepotValue(s); Store.touch("depot_values", "transactions"); } break; }
-      case "gfopen": gfOpen = gfOpen === v ? null : v; render(); break;
+      case "gfopen": gfOpen = gfOpen === v ? null : v; ddQ = ""; render(); if (gfOpen === "acats" || gfOpen === "atags") $("#ddq")?.focus(); break;
       case "gfaccount": S.account = v; gfOpen = null; S.limit = 100; saveUI(); render(); break;
       case "gfmode": S.rmode = v; if (v === "custom") [S.from, S.to] = bounds(); saveUI(); render(); break;
       case "gfmonths": S.months = Number(v); S.rmode = "months"; gfOpen = null; S.limit = 100; saveUI(); render(); break;
@@ -2309,6 +2349,9 @@ document.addEventListener("click", async e => {
       case "incldepot": S.inclDepot = !S.inclDepot; saveUI(); render(); break;
       case "togcat": S.cats = S.cats.includes(id) ? S.cats.filter(x => x !== id) : [...S.cats, id]; saveUI(); render(); break;
       case "clearcats": S.cats = []; saveUI(); render(); break;
+      case "togtag": S.atags = S.atags.includes(v) ? S.atags.filter(x => x !== v) : [...S.atags, v]; saveUI(); render(); break;
+      case "cleartags": S.atags = []; saveUI(); render(); break;
+      case "fltreset": S.cats = []; S.atags = []; S.inclInv = false; S.inclDepot = false; gfOpen = null; saveUI(); render(); break;
       case "hunit": S.hunit = v; saveUI(); render(); break;
       case "fixmode": S.fixmode = v; saveUI(); render(); break;
       case "rcat": S.rcat = v === "all" ? "all" : Number(v); saveUI(); render(); break;
@@ -2363,7 +2406,6 @@ document.addEventListener("change", e => {
     case "to": S.to = el.value; break;
     case "catfilter": S.cat = el.value; break;
     case "tagfilter": S.tag = el.value; break;
-    case "atag": S.atag = el.value; break;
     case "bulktagrm": { if (!el.value) return; const name = tagName(Number(el.value)); const c = bulkTag(l => l.filter(x => x !== name)); toast(`#${name} bei ${c} ${c === 1 ? "Buchung" : "Buchungen"} entfernt`); return; }
     case "bulkcat": { if (!el.value) return; DB.transactions.forEach(t => { if (selected.has(t.id)) t.category_id = Number(el.value); }); selected.clear(); Store.touch("transactions"); return; }
     case "bankcatsel": if (el.value) { bookQueued(el.dataset.v, Number(el.value), true); toast("Gebucht und gemerkt"); } return;
@@ -2387,6 +2429,7 @@ function calcPreview(inp, hint) {
 }
 document.addEventListener("focusin", e => { if (e.target.matches?.(CALC_SEL)) calcPreview(e.target, true); });
 document.addEventListener("input", e => { if (e.target.matches?.(CALC_SEL)) calcPreview(e.target, true); });
+document.addEventListener("input", e => { if (e.target.id !== "ddq") return; ddQ = e.target.value; const q = ddQ.toLowerCase(); e.target.closest(".ddp").querySelectorAll(".ddr[data-q]").forEach(r => r.style.display = !q || r.dataset.q.toLowerCase().includes(q) ? "" : "none"); });
 // beim Verlassen des Felds steht das Ergebnis statt der Rechnung drin
 document.addEventListener("focusout", e => { const i = e.target; if (i.matches?.(CALC_SEL) && isExpr(i.value)) { const v = parseAmount(i.value); if (v != null) { i.value = fmtNum(v); i.dispatchEvent(new Event("input", { bubbles: true })); } } });
 document.addEventListener("input", e => { if (e.target.dataset?.act === "search") { S.search = e.target.value; S.limit = 100; saveUI(); render(); } });

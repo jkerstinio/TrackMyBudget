@@ -46,6 +46,7 @@ Statt im lokalen Ordner können die Daten in Google Drive liegen. Dann öffnet m
 
 - Tracker öffnen, „Neue Umsätze“ abarbeiten. Die Seite liest `bank_inbox.json` beim Öffnen, beim Zurückkehren ins Fenster und alle 2 Minuten neu.
 - Meldet der Tracker **„Die ING möchte eine Freigabe“** (meist alle 90 Tage): `abrufen.cmd` starten und in der ING-App bestätigen.
+- **Weiter zurück abrufen:** `abrufen.cmd` fragt nach der Anzahl Tage (Enter = Standard 35, dauerhaft änderbar mit `days` unter `[fints]` in `config.toml`). Über 90 Tage verlangt die ING meist eine Freigabe in der App. Damit ältere Umsätze in „Neue Umsätze“ landen, das Übernahme-Datum im Tracker entsprechend früher setzen.
 - **Aufteilen:** Bei jeder ING-Buchung (Neue Umsätze, Übernommen, Transaktionsliste, Bearbeiten) gibt es „Aufteilen“: weitere Positionen eintragen, die erste rechnet sich als Rest, „+“ bzw. „Pfand-Rückgabe“ für Einnahmen. Gespeichert wird erst, wenn die Summe dem Bankbetrag entspricht.
 - Kategorie einer Bankbuchung später ändern (Bearbeiten oder in „Übernommen“) → der Vorschlag für die Gegenseite wird angepasst. Jede Zuordnung hat einen Zeitstempel; die Reiter „Automatisch“ und „Von dir“ trennen Wiederkehrend-Buchungen von eigenen Zuordnungen.
 

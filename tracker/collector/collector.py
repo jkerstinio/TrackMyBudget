@@ -40,7 +40,8 @@ LOG = LOCAL / "collector.log"
 KR_FINTS = "TrackMyBudget-FinTS"
 KR_GMAIL = "TrackMyBudget-Gmail"
 KR_DRIVE = "TrackMyBudget-Drive"
-DAYS = 35
+DAYS = 35  # Standard-Zeitraum der ING-Abfrage; änderbar mit [fints] days oder einmalig mit --days N
+ARG_DAYS: int | None = None
 
 log = logging.getLogger("collector")
 
@@ -124,7 +125,9 @@ def fetch_bank(cfg: dict, interactive: bool) -> dict:
     client = FinTS3PinTanClient(f["blz"], login, pin, f["url"], product_id=f["product_id"],
                                 from_data=STATE.read_bytes() if STATE.exists() else None)
     out = {"accounts": [], "items": [], "depot": None}
-    start = dt.date.today() - dt.timedelta(days=DAYS)
+    days = ARG_DAYS or int(f.get("days") or DAYS)
+    start = dt.date.today() - dt.timedelta(days=days)
+    log.info("ING: Umsätze ab %s (%d Tage)", start.strftime("%d.%m.%Y"), days)
     try:
         if interactive:
             minimal_interactive_cli_bootstrap(client)
@@ -406,6 +409,11 @@ def main():
                         handlers=[logging.FileHandler(LOG, encoding="utf-8")])
     logging.getLogger("fints").setLevel(logging.WARNING)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if "--days" in sys.argv:  # einmalig weiter zurück, z. B. --days 90
+        i = sys.argv.index("--days")
+        if len(sys.argv) > i + 1 and sys.argv[i + 1].isdigit() and int(sys.argv[i + 1]) > 0:
+            global ARG_DAYS
+            ARG_DAYS = int(sys.argv[i + 1])
     if "--wait" in sys.argv:  # beim Autostart: warten, bis das Netzwerk steht
         i = sys.argv.index("--wait")
         time.sleep(int(sys.argv[i + 1]) if len(sys.argv) > i + 1 and sys.argv[i + 1].isdigit() else 120)

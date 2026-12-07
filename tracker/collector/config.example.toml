@@ -7,6 +7,7 @@ blz = "50010517"                         # ING
 url = "https://fints.ing.de/fints/"      # laut FinTS-Institutsliste
 login = ""                               # ING Benutzername
 own_names = []                           # eigene Namen: Überweisungen von/an diese gelten als Umbuchung
+days = 35                                # so weit zurück werden Umsätze abgefragt (über 90 Tage will die ING meist eine Freigabe)
 
 [accounts]                               # IBAN = Kontoname im Tracker (nur diese Konten werden abgerufen)
 # "DE00…" = "Persönlich"
