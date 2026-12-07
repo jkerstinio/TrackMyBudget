@@ -786,13 +786,13 @@ function updateStatus() {
     : Store.mode === "dir" ? `<b>● Ordner „${esc(Store.dir.name)}“</b><br>${Store.lastSaved ? "gespeichert " + Store.lastSaved.toLocaleTimeString("de-DE") : "verbunden"}`
       : `<b>● Browser-Speicher</b><br>nur in diesem Browser – bitte exportieren`;
 }
-const NAV = [["overview", "Übersicht", "home"], ["inbox", "Neue Umsätze", "inbox"], ["transactions", "Transaktionen", "list"], ["recurring", "Wiederkehrend", "repeat"], ["budgets", "Budgets", "target"], ["analytics", "Auswertung", "chart"], ["yearly", "Jahresverlauf", "calendar"], ["depot", "Depot", "trend"], ["categories", "Kategorien", "tag"], ["tags", "Tags", "hash"], ["trash", "Papierkorb", "trash"], ["settings", "Einstellungen", "settings"]];
+const NAV = [["overview", "Übersicht", "home"], ["inbox", "Neue Umsätze", "inbox"], ["transactions", "Transaktionen", "list"], ["recurring", "Fixkosten", "repeat"], ["budgets", "Budgets", "target"], ["analytics", "Auswertung", "chart"], ["yearly", "Jahresverlauf", "calendar"], ["depot", "Depot", "trend"], ["categories", "Kategorien", "tag"], ["tags", "Tags", "hash"], ["trash", "Papierkorb", "trash"], ["settings", "Einstellungen", "settings"]];
 const PAGES = {};
 function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.next_due_date && r.next_due_date <= t).length; }
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.07-6";
+const APP_VERSION = "2026.12.07-7";
 const Update = {
   latest: null,
   async check() {
@@ -894,7 +894,7 @@ function txFiltered() {
     .filter(x => !q || (x.description + " " + (x.note || "")).toLowerCase().includes(q))
     .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
 }
-const FREQ = { monthly: "Monatlich", weekly: "Wöchentlich", yearly: "Jährlich" };
+const FREQ = { monthly: "Monatlich", quarterly: "Vierteljährlich", weekly: "Wöchentlich", yearly: "Jährlich" };
 PAGES.transactions = function () {
   const list = txFiltered(), shown = list.slice(0, S.limit), recId = Object.fromEntries(DB.recurring.map(r => [r.id, r]));
   return head("Transaktionen", `${list.length} Buchungen · ${rangeLabel()} · Summe: ${seur(sum(list.map(t => amt(t))))}`, `<button class="btn" data-act="pickreceipt">${ic("receipt", 16)}Beleg hochladen</button><input type="file" id="receiptFile" accept=".pdf,application/pdf" multiple hidden>`)
@@ -904,7 +904,7 @@ PAGES.transactions = function () {
   <select data-act="tagfilter"><option value="">Alle Tags</option>${tagsByUsage().map(t => `<option value="${esc(t.name)}"${t.name === S.tag ? " selected" : ""}>#${esc(t.name)}</option>`).join("")}</select>
   <span class="sp"></span>${segHtml("typefilter", S.type, [["all", "Alle"], ["in", "Einnahmen"], ["out", "Ausgaben"]])}</div>
   ${selected.size ? `<div class="toolbar"><b>${selected.size} ausgewählt</b><select data-act="bulkcat"><option value="">Kategorie ändern …</option>${DB.categories.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>${bulkTagTools()}<button class="btn sm danger" data-act="bulkdel">${ic("trash", 14)}Löschen</button><button class="btn sm ghost" data-act="bulkclear">Auswahl aufheben</button></div>` : ""}
-  <div class="panel" style="padding:8px 18px"><table><thead><tr><th style="width:26px"><input type="checkbox" data-act="selall"${shown.length && shown.every(t => selected.has(t.id)) ? " checked" : ""}></th><th>Datum ▾</th><th>Beschreibung</th><th>Kategorie</th><th>Konto</th><th>Tags</th><th>Wiederkehrend</th><th class="num">Betrag</th><th></th></tr></thead><tbody>
+  <div class="panel" style="padding:8px 18px"><table><thead><tr><th style="width:26px"><input type="checkbox" data-act="selall"${shown.length && shown.every(t => selected.has(t.id)) ? " checked" : ""}></th><th>Datum ▾</th><th>Beschreibung</th><th>Kategorie</th><th>Konto</th><th>Tags</th><th>Fixkosten</th><th class="num">Betrag</th><th></th></tr></thead><tbody>
   ${shown.map(t => { const c = cat(t.category_id), r = recId[t.recurring_id]; return `<tr class="${selected.has(t.id) ? "sel" : ""}"><td><input type="checkbox" data-act="selrow" data-id="${t.id}"${selected.has(t.id) ? " checked" : ""}></td>
     <td style="white-space:nowrap">${dFmt(t.date)}</td><td><div class="t-desc">${esc(baseDesc(t.description))}${t.status === "pending" ? ' <span class="pill-p">vorgemerkt</span>' : ""}${t.ext_id || t.split_of ? ' <span class="pill-ing" title="von der ING abgerufen">ING</span>' : ""}</div>${t.note ? `<div class="t-note">${esc(t.note.split("\n").slice(0, 2).join(" · "))}${t.note.split("\n").length > 2 ? " …" : ""}</div>` : ""}</td>
     <td>${catBadge(c)}</td><td>${esc(acc(t.account_id)?.name)}</td><td>${tagChips(t) || '<span class="faint">–</span>'}</td>
@@ -1113,9 +1113,39 @@ function confirmReceipt(p) {
   Store.touch("transactions", "tags", "receipt_rules");
 }
 
-/* ============================ Wiederkehrend ============================ */
-const perMonth = r => r.amount * (r.frequency === "weekly" ? 52 / 12 : r.frequency === "yearly" ? 1 / 12 : 1);
-function advance(date, freq, n = 1) { const d = new Date(date + "T12:00:00"); if (freq === "weekly") d.setDate(d.getDate() + 7 * n); else if (freq === "yearly") d.setFullYear(d.getFullYear() + n); else { const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); } return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+/* ============================ Fixkosten (Wiederkehrend) ============================ */
+const perMonth = r => r.amount * (r.frequency === "weekly" ? 52 / 12 : r.frequency === "yearly" ? 1 / 12 : r.frequency === "quarterly" ? 1 / 3 : 1);
+// Fixkosten erkennen: gleiche Gegenseite + Konto, mind. 3 Buchungen mit ähnlichem Betrag (±10 %, mind. 2 €) in regelmäßigem Abstand, noch im Takt
+const FIX_GAP = { weekly: [5, 9, 7], monthly: [24, 37, 30.4], quarterly: [80, 100, 91], yearly: [340, 390, 365] };
+const fixKeyOf = t => (t.bank?.key || normKey(baseDesc(t.description))) + "|" + t.account_id + "|" + Math.sign(t.amount);
+function detectFix() {
+  const td = todayStr(), from = advance(td, "yearly", -3), groups = new Map();
+  const no = new Set(DB.bank_ack.filter(a => a.kind === "nofix").map(a => a.id));
+  for (const t of DB.transactions) {
+    if (t.date > td || t.date < from || t.recurring_id != null || t.split_of || !t.amount) continue;
+    const k = fixKeyOf(t); if (no.has(k) || /^\|/.test(k)) continue;
+    (groups.get(k) || groups.set(k, []).get(k)).push(t);
+  }
+  const out = [];
+  for (const [key, l] of groups) {
+    if (l.length < 3) continue;
+    const am = l.map(t => Math.abs(t.amount)).sort((a, b) => a - b), med = am[am.length >> 1];
+    const c = l.filter(t => Math.abs(Math.abs(t.amount) - med) <= Math.max(2, med * .1)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+    if (c.length < 3) continue;
+    const gaps = c.slice(1).map((t, i) => dayDiff(c[i].date, t.date)), gs = [...gaps].sort((a, b) => a - b), gm = gs[gs.length >> 1];
+    const freq = Object.keys(FIX_GAP).find(f => gm >= FIX_GAP[f][0] && gm <= FIX_GAP[f][1]); if (!freq) continue;
+    const [lo, hi, len] = FIX_GAP[freq];
+    if (gaps.filter(g => g >= lo && g <= hi).length < gaps.length * .7) continue;
+    const last = c[c.length - 1]; if (dayDiff(last.date, td) > len * 1.5 + 7) continue; // beendet
+    const sign = Math.sign(last.amount);
+    // schon als Reihe erfasst (gleiches Konto, Vorzeichen, Rhythmus, Betrag ±10 %)?
+    if (DB.recurring.some(r => r.account_id === last.account_id && Math.sign(r.amount) === sign && r.frequency === freq && (!r.end_date || r.end_date >= td) && Math.abs(Math.abs(r.amount) - med) <= Math.max(2, med * .1))) continue;
+    let next = advance(last.date, freq); while (next < td && dayDiff(next, td) > 6) next = advance(next, freq);
+    out.push({ key, freq, count: c.length, first: c[0].date, last, amount: r2(sign * Math.abs(last.amount)), next, ids: c.map(t => t.id) });
+  }
+  return out.sort((a, b) => Math.abs(b.amount) * (b.freq === "weekly" ? 4 : 1) - Math.abs(a.amount) * (a.freq === "weekly" ? 4 : 1));
+}
+function advance(date, freq, n = 1) { const d = new Date(date + "T12:00:00"); if (freq === "weekly") d.setDate(d.getDate() + 7 * n); else if (freq === "yearly") d.setFullYear(d.getFullYear() + n); else { if (freq === "quarterly") n *= 3; const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); } return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
 PAGES.recurring = function () {
   // Kontofilter aus der Seitenleiste: Betrag je Reihe gemäß Filter (gewichtet / alle / ein Konto); null = gehört nicht dazu
   const t = todayStr(), fa = r => amt({ ...r, date: t });
@@ -1123,9 +1153,11 @@ PAGES.recurring = function () {
   const active = inFilter.filter(r => !r.end_date || r.end_date >= t), pm = r => perMonth({ ...r, amount: fa(r) });
   const fix = sum(active.filter(r => r.amount < 0).map(pm)), inc = sum(active.filter(r => r.amount > 0).map(pm));
   const sorted = [...inFilter].sort((a, b) => (!!(b.next_due_date && b.next_due_date <= t) - !!(a.next_due_date && a.next_due_date <= t)) || a.description.localeCompare(b.description));
-  return head("Wiederkehrend", `Wiederkehrende Buchungen · ${esc(accountLabel())}`,`<button class="btn primary" data-act="addrec">${ic("plus", 16, 2.2)}Neue Reihe</button>`) + `<div class="cards">
+  const sug = detectFix();
+  return head("Fixkosten", `Feste Ausgaben und Einnahmen · ${esc(accountLabel())}`,`<button class="btn primary" data-act="addrec">${ic("plus", 16, 2.2)}Neue Reihe</button>`) + `<div class="cards">
     ${card("repeat", "neg", "Fixkosten / Monat", eur(-fix), `${active.filter(r => r.amount < 0).length} Reihen`)}${card("repeat", "neg", "Fixkosten / Jahr", eur(-fix * 12), "hochgerechnet aus Monat × 12")}
     ${card("up", "pos", "Fixe Einnahmen / Monat", eur(inc), `${active.filter(r => r.amount > 0).length} Reihen`)}${card("chart", "", "Kombiniert / Monat", eur(inc + fix), "Einnahmen − Fixkosten")}</div>
+  ${sug.length ? `<div class="panel" style="padding:14px 22px"><div class="ph" style="margin:0 0 6px"><div><h2>Erkannte Fixkosten <span class="faint">(${sug.length})</span></h2><p class="sub">Mindestens 3-mal ähnlicher Betrag in regelmäßigem Abstand. Übernehmen legt eine Reihe an und verknüpft die gefundenen Buchungen.</p></div></div><table><tbody>${sug.map(s => `<tr><td><div class="t-desc">${esc(baseDesc(s.last.description))}</div>${tagChips(s.last)}</td><td>${catBadge(cat(s.last.category_id))}</td><td>${esc(acc(s.last.account_id)?.name)}</td><td>${FREQ[s.freq]}<div class="t-note">${s.count}× seit ${dFmt(s.first)}, zuletzt ${dFmt(s.last.date)}</div></td><td class="num ${s.amount > 0 ? "pos" : "neg"}"><b>${seur(s.amount)}</b></td><td class="num" style="white-space:nowrap"><button class="btn sm primary" data-act="fixtake" data-v="${esc(s.key)}">Als Fixkosten übernehmen</button> <button class="btn sm" data-act="fixno" data-v="${esc(s.key)}">Kein Fixkosten</button></td></tr>`).join("")}</tbody></table></div>` : ""}
   <div class="panel" style="padding:8px 22px"><table><thead><tr><th>Beschreibung</th><th>Kategorie</th><th>Konto</th><th>Rhythmus</th><th>Nächste Fälligkeit</th><th class="num">Betrag</th><th></th></tr></thead><tbody>
   ${sorted.map(r => { const c = cat(r.category_id), due = r.next_due_date && r.next_due_date <= t; return `<tr><td><div class="t-desc">${esc(r.description)}</div>${(r.tag_ids || []).map(i => `<span class="tagc">#${esc(tagName(i))}</span>`).join("")}</td><td>${catBadge(c)}</td><td>${esc(acc(r.account_id)?.name)}</td>
     <td>${FREQ[r.frequency]}<div class="t-note">${r.end_date ? "bis " + dFmt(r.end_date) : "unbefristet"}</div></td>
@@ -1133,13 +1165,13 @@ PAGES.recurring = function () {
     <td class="num ${r.amount > 0 ? "pos" : "neg"}"><b>${seur(r.amount)}</b>${S.account === "weighted" && fa(r) !== r.amount ? `<div class="t-note">gewichtet ${seur(fa(r))}</div>` : ""}</td>
     <td class="num">${due ? `<button class="btn sm primary" data-act="recconf" data-id="${r.id}">Buchen</button> <button class="btn sm" data-act="recskip" data-id="${r.id}">Überspringen</button>` : ""}<button class="btn ghost sm" data-act="editrec" data-id="${r.id}">${ic("edit", 15)}</button><button class="btn ghost sm danger" data-act="delrec" data-id="${r.id}">${ic("trash", 15)}</button></td></tr>`; }).join("") || `<tr><td colspan="7" class="empty">Noch keine Reihen.</td></tr>`}</tbody></table></div>`;
 };
-function recDialog(r) {
-  const isNew = !r, st = { cat: r?.category_id ?? DB.categories[0].id, acc: r?.account_id ?? DB.accounts[0].id, tags: (r?.tag_ids || []).map(tagName).filter(Boolean), type: r && r.amount > 0 ? "inc" : "exp" };
-  openDialog(`<form class="dlg" id="rf"><h2>${isNew ? "Neue wiederkehrende Reihe" : "Reihe bearbeiten"}</h2>
+function recDialog(r, pre) {
+  const isNew = !r, v = r || pre, st = { cat: v?.category_id ?? DB.categories[0].id, acc: v?.account_id ?? DB.accounts[0].id, tags: (v?.tag_ids || []).map(tagName).filter(Boolean), type: v && v.amount > 0 ? "inc" : "exp" };
+  openDialog(`<form class="dlg" id="rf"><h2>${isNew ? (pre ? "Erkannte Fixkosten übernehmen" : "Neue Fixkosten-Reihe") : "Reihe bearbeiten"}</h2>
     <div class="seg" id="tType" style="justify-self:start"><button type="button" data-t="exp">Ausgabe</button><button type="button" data-t="inc">Einnahme</button></div>
-    <div class="field"><label>Beschreibung</label><input name="description" required value="${esc(r?.description || "")}"></div>
-    <div class="row2"><div class="field"><label>Betrag (€)</label><input name="amount" required value="${r ? fmtNum(Math.abs(r.amount)) : ""}"></div><div class="field"><label>Rhythmus</label><select name="frequency">${Object.entries(FREQ).map(([k, v]) => `<option value="${k}"${r?.frequency === k ? " selected" : ""}>${v}</option>`).join("")}</select></div></div>
-    <div class="row2"><div class="field"><label>${isNew ? "Erste Buchung" : (r.next_due_date ? "Nächste Fälligkeit" : "Startdatum")}</label><input type="date" name="start" required value="${r?.next_due_date || r?.start_date || todayStr()}" ${r && !r.next_due_date ? "disabled" : ""}></div>
+    <div class="field"><label>Beschreibung</label><input name="description" required value="${esc(v?.description || "")}"></div>
+    <div class="row2"><div class="field"><label>Betrag (€)</label><input name="amount" required value="${v ? fmtNum(Math.abs(v.amount)) : ""}"></div><div class="field"><label>Rhythmus</label><select name="frequency">${Object.entries(FREQ).map(([k, v]) => `<option value="${k}"${v?.frequency === k ? " selected" : ""}>${v}</option>`).join("")}</select></div></div>
+    <div class="row2"><div class="field"><label>${isNew ? "Erste Buchung" : (r.next_due_date ? "Nächste Fälligkeit" : "Startdatum")}</label><input type="date" name="start" required value="${v?.next_due_date || v?.start_date || todayStr()}" ${r && !r.next_due_date ? "disabled" : ""}></div>
     ${isNew ? `<div class="field"><label>Anzahl Raten (leer = unbefristet)</label><input name="occ" inputmode="numeric" placeholder="z. B. 36"></div>` : "<div></div>"}</div>
     <div class="field"><span>Kategorie</span><div class="chipsel" id="catSel"></div></div><div class="field"><span>Konto</span><div class="chipsel" id="accSel"></div></div>
     <div class="field"><span>Tags</span><div id="tagBox"></div></div><datalist id="alltags">${DB.tags.map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>
@@ -1169,6 +1201,7 @@ function recDialog(r) {
           DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
         } else rec.next_due_date = start;
         DB.recurring.push(rec);
+        if (pre?.ids) DB.transactions.forEach(t => { if (pre.ids.includes(t.id) && t.recurring_id == null) t.recurring_id = rec.id; });
       } else { Object.assign(r, base); if (r.next_due_date && start) r.next_due_date = start; }
       closeDialog(); Store.touch("recurring", "transactions", "tags"); toast("Gespeichert");
     };
@@ -2183,11 +2216,11 @@ PAGES.inbox = function () {
     ${pend.length ? `<div class="warnbox" style="margin:8px 0">${pend.length} Beleg${pend.length > 1 ? "e" : ""} kommt beim nächsten Abruf zurück.</div>` : ""}
     ${gone.map(a => `<div class="bq"><div class="bqh"><div class="bqm"><b>${esc(a.title || a.id)}</b><span class="pill-i">${a.kind === "mail_done" ? "ausgeblendet" : "Beleg verworfen"}</span><small>${a.date ? dFmt(a.date) + " · " : ""}${esc(a.from || "")} · am ${dFmt(a.at)}</small></div>${a.amount ? `<div class="bqa neg">${seur(a.amount)}</div>` : ""}
       <div><button class="btn sm ghost" data-act="restore" data-v="${esc(a.id)}">${ic("repeat", 14)}Wiederherstellen</button></div></div></div>`).join("")}</details>`;
-  const srcOf = t => t.auto === "recurring" ? ["auto", "Wiederkehrend"] : t.auto === "rule" ? ["auto", "Regel"] : t.via === "chosen" ? ["me", "Von dir zugeordnet"] : t.split_of ? ["me", "Beleg-Aufteilung"] : ["auto", "Mit deiner Buchung verknüpft"];
+  const srcOf = t => t.auto === "recurring" ? ["auto", "Fixkosten"] : t.auto === "rule" ? ["auto", "Regel"] : t.via === "chosen" ? ["me", "Von dir zugeordnet"] : t.split_of ? ["me", "Beleg-Aufteilung"] : ["auto", "Mit deiner Buchung verknüpft"];
   const cut = (() => { const x = new Date(); x.setDate(x.getDate() - 30); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; })();
   const doneAll = DB.transactions.filter(t => (t.ext_id || t.split_of) && t.date >= cut).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
   const done = doneAll.filter(t => S.bsrc === "auto" ? srcOf(t)[0] === "auto" : S.bsrc === "me" ? srcOf(t)[0] === "me" : true);
-  if (doneAll.length) body += `<div class="panel"><div class="ph" style="margin:0 0 6px"><div><h2>Übernommen <span class="faint">(${doneAll.length} in 30 Tagen)</span></h2><p class="sub">Alles, was von der ING kam. Automatisch gebucht wird nur, was zu einer Wiederkehrend-Buchung passt. Eine geänderte Kategorie wird als Vorschlag für die Gegenseite gemerkt.</p></div>${segHtml("bsrc", S.bsrc || "all", [["all", `Alle (${doneAll.length})`], ["auto", `Automatisch (${doneAll.filter(t => srcOf(t)[0] === "auto").length})`], ["me", `Von dir (${doneAll.filter(t => srcOf(t)[0] === "me").length})`]])}</div>
+  if (doneAll.length) body += `<div class="panel"><div class="ph" style="margin:0 0 6px"><div><h2>Übernommen <span class="faint">(${doneAll.length} in 30 Tagen)</span></h2><p class="sub">Alles, was von der ING kam. Automatisch gebucht wird nur, was zu einer Fixkosten-Reihe passt. Eine geänderte Kategorie wird als Vorschlag für die Gegenseite gemerkt.</p></div>${segHtml("bsrc", S.bsrc || "all", [["all", `Alle (${doneAll.length})`], ["auto", `Automatisch (${doneAll.filter(t => srcOf(t)[0] === "auto").length})`], ["me", `Von dir (${doneAll.filter(t => srcOf(t)[0] === "me").length})`]])}</div>
     <table><tbody>${done.slice(0, 80).map(t => `<tr><td style="white-space:nowrap">${dFmt(t.date)}</td><td><div class="t-desc">${esc(baseDesc(t.description))}${t.status === "pending" ? ' <span class="pill-p">vorgemerkt</span>' : ""}</div><div class="t-note">${esc(acc(t.account_id)?.name)}${t.bank?.merchant && t.bank.merchant !== baseDesc(t.description) ? " · Bank: " + esc(t.bank.merchant) : ""} · <span title="${esc(srcOf(t)[1])}">${esc(srcOf(t)[1])}</span>${t.booked_at ? ` am ${stampFmt(t.booked_at)}` : ""}</div>${tagLine("tx:" + t.id, t.tag_ids.map(tagName).filter(Boolean), bankTagSug(t.bank?.key, t.category_id).slice(0, 2), cat(t.category_id))}${(() => { const mi = t.bank && !t.split && !t.split_of ? mailInfo({ purpose: t.bank.purpose, amount: bankAmt(t), date: t.date }) : null; return mi ? `<div class="t-note minfo">${ic(mi.kind === "amazon" ? "box" : "mail", 12)}${esc(mi.text.slice(0, 160))}</div>` : ""; })()}</td><td><span class="src ${srcOf(t)[0]}">${srcOf(t)[1]}</span></td>
       <td><select data-act="autocat" data-id="${t.id}">${DB.categories.map(c => `<option value="${c.id}"${c.id === t.category_id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select></td><td class="num ${t.amount > 0 ? "pos" : "neg"}"><b>${seur(t.amount)}</b></td>
       <td class="num" style="white-space:nowrap">${t.ext_id || t.split_of ? `<button class="btn ghost sm" data-act="splittx" data-id="${t.split_of || t.id}" title="Aufteilen">${ic("split", 15)}</button>` : ""}${(t.auto || t.via === "chosen") && !t.split && !t.split_of ? `<button class="btn ghost sm" data-act="bankundo" data-id="${t.id}" title="Zuordnung aufheben: zurück in Neue Umsätze">${ic("repeat", 15)}</button>` : ""}${t.ext_id && !((t.auto || t.via === "chosen") && !t.split) ? `<button class="btn ghost sm" data-act="bankunlink" data-id="${t.id}" title="Verknüpfung lösen: deine Buchung bleibt, der Bankumsatz kommt zurück in Neue Umsätze">${ic("unlink", 15)}</button>` : ""}<button class="btn ghost sm" data-act="edittx" data-id="${t.id}">${ic("edit", 15)}</button></td></tr>`).join("")}</tbody></table></div>`;
@@ -2282,6 +2315,8 @@ document.addEventListener("click", async e => {
       case "pickreceipt": $("#receiptFile")?.click(); break;
       case "receiptskip": receiptQueue.shift(); closeDialog(); if (receiptQueue.length) setTimeout(nextReceipt, 150); break;
       case "addrec": recDialog(); break;
+      case "fixtake": { const s = detectFix().find(x => x.key === v); if (!s) break; const L = s.last; recDialog(null, { description: baseDesc(L.description), amount: s.amount, frequency: s.freq, next_due_date: s.next, category_id: L.category_id, account_id: L.account_id, tag_ids: L.tag_ids || [], ids: s.ids }); break; }
+      case "fixno": DB.bank_ack.push({ id: v, kind: "nofix", at: todayStr() }); Store.touch("bank_ack"); toast("Wird nicht mehr vorgeschlagen", { label: "Rückgängig", fn: () => { DB.bank_ack = DB.bank_ack.filter(a => !(a.kind === "nofix" && a.id === v)); Store.touch("bank_ack"); } }); break;
       case "editrec": recDialog(DB.recurring.find(r => r.id === id)); break;
       case "delrec": if (confirm("Reihe löschen? Bereits gebuchte Transaktionen bleiben bestehen.")) { DB.transactions.forEach(t => { if (t.recurring_id === id) t.recurring_id = null; }); DB.recurring = DB.recurring.filter(r => r.id !== id); Store.touch("recurring", "transactions"); } break;
       case "recconf": bookRecurring(DB.recurring.find(r => r.id === id), false); toast("Gebucht"); break;
