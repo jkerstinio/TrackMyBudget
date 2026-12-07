@@ -1058,7 +1058,7 @@ function receiptDialog(file, draft, info, link) {
       const f = new FormData(ev.target), accId = Number(f.get("account")); if (!accId) { $("#rerr", d).innerHTML = `<div class="errbox">Bitte ein Konto wählen.</div>`; return; }
       const rest = $("#tagBox input", d)?.value.trim(); if (rest) st.tags.push(rest.replace(/^#/, ""));
       confirmReceipt({ merchant: f.get("merchant").trim(), date: f.get("date"), account_id: accId, tags: st.tags, items: st.kept.map(i => ({ name: draft.items[i].name, quantity: draft.items[i].quantity, amount: r2(val(i)), category_id: st.cat[i] })), link });
-      if (link?.receiptId) { ackAdd(link.receiptId, "receipt_done"); ackSiblings(Inbox.receipts.find(x => x.id === link.receiptId)); Store.touch("bank_ack"); processInbox(); }
+      if (link?.receiptId) { ackAdd(link.receiptId, "receipt_done"); ackSiblings(Inbox.receipts.find(x => x.id === link.receiptId)); processInbox(); Store.touch("bank_ack"); }
       try { localStorage.setItem("tmb-last-acc", accId); } catch { }
       receiptQueue.shift(); closeDialog(); toast("Beleg gebucht"); if (receiptQueue.length) setTimeout(nextReceipt, 150);
     };
@@ -1944,7 +1944,7 @@ function bookQueued(id, catId, learn) {
   if (v.paypal) DB.bank_ack.push({ id: v.paypal, kind: "paypal_used", for: v.id, at: todayStr() });
   if (learn) upsertRule(v.key, { category_id: catId, description: bankDesc(v), tag_ids: [], ignore: false });
   Inbox.queue = Inbox.queue.filter(x => x !== v);
-  Store.touch("transactions", "bank_rules", "bank_ack"); processInbox();
+  processInbox(); Store.touch("transactions", "bank_rules", "bank_ack");
   return tx;
 }
 // nur diese eine Buchung ausblenden, keine Regel lernen; erst aus der Liste nehmen, dann speichern (touch zeichnet neu)
@@ -2170,7 +2170,7 @@ document.addEventListener("click", async e => {
       case "inboxreload": await loadInbox(true); toast("Neu eingelesen"); break;
       case "banksince": { const val = $("#sinceInp")?.value; if (!val) break; DB.bank_ack = DB.bank_ack.filter(a => a.kind !== "since"); DB.bank_ack.push({ id: val, kind: "since", at: todayStr() }); processInbox(); Store.touch("bank_ack"); break; }
       case "depotaccept": { const dp = Inbox.data?.depot; if (dp) saveDepotValue(dp.date, dp.value, true); break; }
-      case "orphankeep": { const t = DB.transactions.find(x => x.id === id); if (t) { delete t.status; delete t.ext_id; Store.touch("transactions"); processInbox(); } break; }
+      case "orphankeep": { const t = DB.transactions.find(x => x.id === id); if (t) { delete t.status; delete t.ext_id; processInbox(); Store.touch("transactions"); } break; }
       case "bsrc": S.bsrc = v; saveUI(); render(); break;
       case "splittx": splitDialog(DB.transactions.find(x => x.id === id)); break;
       case "banksplit": { const q = Inbox.queue.find(x => x.id === v); if (!q) break; const c = cat(q.suggest) || (q.amount > 0 ? catByName("Einnahmen") : catByName("Lebensmittel")) || DB.categories[0]; const tx = bookQueued(v, c.id, false); if (tx) splitDialog(tx); break; }
