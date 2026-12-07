@@ -91,6 +91,10 @@ input[type=range]{padding:0;accent-color:var(--accent)}
 .tagc.big{padding:6px 12px;font-size:13px;border-width:1.5px;border-color:oklch(var(--ctx) calc(.12*var(--k,1)) var(--h,260));color:oklch(var(--ctx) calc(.13*var(--k,1)) var(--h,260));background:oklch(var(--cbg) calc(.04*var(--k,1)) var(--h,260))}
 .tagc.big button{border:0;background:none;padding:0;color:inherit;display:flex;opacity:.7}
 .tagc.sug{border:1.5px dashed oklch(var(--ctx) calc(.12*var(--k,1)) var(--h,260));color:oklch(var(--ctx) calc(.13*var(--k,1)) var(--h,260));background:none;cursor:pointer;padding:5px 11px;font-size:12px}
+.qtags{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 0}.qtags .qth{color:var(--text-faint);display:flex}
+.tagc.sm{padding:2px 9px;font-size:12px;border-width:1px}.tagc.big.sm button{margin-left:1px}
+.qtin{border:1px dashed var(--border);border-radius:99px;padding:3px 11px;font-size:12.5px;background:none;width:150px;color:var(--text)}.qtin:focus{border-style:solid;border-color:var(--accent);outline:none}
+td .qtags{margin-top:5px}td .qtin{width:120px}
 .tagrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .tagrow input{border:1.5px dashed var(--border);border-radius:99px;padding:6px 14px;font-size:13px;background:none;min-width:150px;flex:1}
 table{border-collapse:collapse;width:100%}
@@ -1817,17 +1821,41 @@ function splitDialog(t) {
       const [m, ...more] = rows, tg = t.tag_ids.map(tagName).filter(Boolean);
       Object.assign(t, { category_id: m.cat, amount: val(m), description: withTags(m.desc.trim() || baseDesc(t.description), tg), reviewed: true });
       if (more.length || Math.abs(val(m) - target) > 0.004) t.split = true; else delete t.split;
-      for (const r of more) { const c = { id: nextTxId(), date: t.date, description: r.desc.trim() || cat(r.cat)?.name || "Teilbuchung", amount: val(r), note: null, category_id: r.cat, account_id: t.account_id, recurring_id: null, tag_ids: [], split_of: t.id }; if (t.status) c.status = t.status; DB.transactions.push(c); }
+      for (const r of more) { const c = { id: nextTxId(), date: t.date, description: r.desc.trim() || cat(r.cat)?.name || "Teilbuchung", amount: val(r), note: null, category_id: r.cat, account_id: t.account_id, recurring_id: null, tag_ids: [...t.tag_ids], split_of: t.id }; c.description = withTags(c.description, c.tag_ids.map(tagName).filter(Boolean)); if (t.status) c.status = t.status; DB.transactions.push(c); }
       DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
       closeDialog(); Store.touch("transactions"); toast(more.length ? `In ${rows.length} Buchungen aufgeteilt` : "Gespeichert");
     };
   });
 }
 const inboxCount = () => Inbox.queue.length + Inbox.receipts.length + Inbox.orphans.length;
+/* ----- Tags direkt an Bankbuchungen: vor dem Buchen (Neue Umsätze) und danach (Übernommen) ----- */
+const QTags = {}; // noch nicht gebuchte Umsätze: id -> ["Tag", …]
+// Vorschläge: Tags, die bei dieser Gegenseite schon benutzt wurden, dann die üblichen der (vorgeschlagenen) Kategorie
+function bankTagSug(key, catId) {
+  const n = {}; if (key) for (const t of DB.transactions) if (t.bank?.key === key) for (const i of t.tag_ids) n[i] = (n[i] || 0) + 1;
+  const own = Object.keys(n).map(Number).sort((a, b) => n[b] - n[a]).map(tagName);
+  return [...new Set([...own, ...(catId ? suggestTags(catId) : [])])].filter(Boolean);
+}
+function tagLine(k, tags, sug, c) {
+  const s = sug.filter(n => !tags.some(t => t.toLowerCase() === n.toLowerCase())).slice(0, 4);
+  return `<div class="qtags" style="${hueStyle(c)}"><span class="qth">${ic("hash", 13)}</span>${tags.map(t => `<span class="tagc big sm">#${esc(t)}<button type="button" data-act="qtagrm" data-k="${esc(k)}" data-v="${esc(t)}" title="Tag entfernen">${ic("x", 11, 2.4)}</button></span>`).join("")}
+    <input class="qtin" id="qt-${esc(k)}" data-k="${esc(k)}" list="alltags" placeholder="${tags.length ? "weiterer Tag…" : "Tag hinzufügen…"}" autocomplete="off">${s.map(n => `<button type="button" class="tagc sug sm" data-act="qtagadd" data-k="${esc(k)}" data-v="${esc(n)}">+ #${esc(n)}</button>`).join("")}</div>`;
+}
+function qtagChange(k, fn) {
+  if (k.startsWith("tx:")) {
+    const t = DB.transactions.find(x => x.id === Number(k.slice(3))); if (!t) return;
+    const tg = resolveTags(fn(t.tag_ids.map(tagName).filter(Boolean)));
+    t.tag_ids = tg.map(x => x.id); t.description = withTags(t.description, tg.map(x => x.name)); t.reviewed = true;
+    Store.touch("transactions", "tags");
+  } else { QTags[k] = fn(QTags[k] || []); render(); }
+}
+const qtagAdd = (k, n) => { n = (n || "").trim().replace(/^#/, ""); if (n) qtagChange(k, l => l.some(t => t.toLowerCase() === n.toLowerCase()) ? l : [...l, n]); };
+
 // Kategorie für einen Vorschlag wählen: buchen und (optional) als Regel für die Gegenseite merken
 function bookQueued(id, catId, learn) {
   const v = Inbox.queue.find(x => x.id === id); if (!v) return;
-  const tx = createFromBank(v, { category_id: catId, description: bankDesc(v), tag_ids: [] }, null);
+  const tx = createFromBank(v, { category_id: catId, description: bankDesc(v), tag_ids: resolveTags(QTags[v.id] || []).map(x => x.id) }, null);
+  delete QTags[v.id];
   tx.via = "chosen";
   if (v.paypal) DB.bank_ack.push({ id: v.paypal, kind: "paypal_used", for: v.id, at: todayStr() });
   if (learn) upsertRule(v.key, { category_id: catId, description: bankDesc(v), tag_ids: [], ignore: false });
@@ -1943,12 +1971,13 @@ PAGES.inbox = function () {
   const qRow = v => { const many = v.info?.kind === "amazon" && v.info.items.length > 1;
     return `<div class="bq"><div class="bqh"><div class="bqm"><div class="bqt"><span class="pill-ing" title="von der ING abgerufen">ING</span>${accPill(v.account)}<b>${esc(bankDesc(v))}</b>${v.status === "pending" ? '<span class="pill-p" title="Noch nicht endgültig gebucht. Deine Zuordnung bleibt, wenn die Buchung kommt.">vorgemerkt</span>' : ""}${v.internal ? '<span class="pill-i">Umbuchung</span>' : ""}${v.paypal ? '<span class="pill-i">PayPal</span>' : ""}</div>
         <small>${dFmt(v.date)}${v.purpose ? " · " + esc(v.purpose.slice(0, 90)) : ""}</small>${v.info ? `<small class="minfo">${ic(v.info.kind === "amazon" ? "box" : "mail", 13)}<b>${esc(v.info.label)}</b> ${esc(v.info.text.slice(0, 220))}</small>` : ""}</div><div class="bqa ${v.amount > 0 ? "pos" : "neg"}">${seur(v.amount)}</div></div>
+      ${tagLine(v.id, QTags[v.id] || [], bankTagSug(v.key, v.suggest), cat(v.suggest))}
       <div class="bqc">${many ? `<button class="btn sm primary" data-act="banksplit" data-v="${esc(v.id)}" title="Jeden Artikel einer eigenen Kategorie zuordnen">${ic("split", 14)}${v.info.items.length} Artikel aufteilen</button><span class="or">oder alles in</span>` : ""}${catPick(v)}<span class="sp"></span>
       ${many ? "" : `<button class="btn" data-act="banksplit" data-v="${esc(v.id)}" title="Auf mehrere Kategorien verteilen">${ic("split", 15)}Aufteilen</button>`}<button class="btn" data-act="bankedit" data-v="${esc(v.id)}" title="Beschreibung, Datum, Tags ändern und dann buchen">${ic("edit", 15)}Bearbeiten</button><button class="btn" data-act="bankignore" data-v="${esc(v.id)}" title="Nicht übernehmen; bei Umbuchungen künftig automatisch">${ic("x", 15)}${v.internal ? "Umbuchung ignorieren" : "Ignorieren"}</button></div></div>`; };
   const stepsAt = body.length;
   if (Inbox.queue.length) {
     const groups = multi ? [...new Set(Inbox.queue.map(v => v.account))].map(a => [a, Inbox.queue.filter(v => v.account === a)]) : [[null, Inbox.queue]];
-    body += `<div class="panel">${stepH(++n, "Umsätze zuordnen", "Kategorie wählen bucht den Umsatz, bei bekannter Gegenseite reicht ein Klick auf den Vorschlag. Der Tracker merkt sich die Zuordnung für das nächste Mal.", Inbox.queue.length)}
+    body += `<div class="panel">${stepH(++n, "Umsätze zuordnen", "Optional Tags setzen (z. B. #Urlaub, #Weihnachten), dann Kategorie wählen: das bucht den Umsatz. Bei bekannter Gegenseite reicht ein Klick auf den Vorschlag.", Inbox.queue.length)}
       ${groups.map(([a, vs]) => (a ? `<div class="grp">${accPill(a)} <span class="faint">· ${vs.length} offen · ${seur(r2(sum(vs.map(v => v.amount))))}</span></div>` : "") + vs.map(qRow).join("")).join("")}</div>`;
   }
   if (Inbox.receipts.length) body += `<div class="panel">${stepH(++n, "Belege zuordnen", "Öffnet den Beleg: passende Bankbuchung wählen, Positionen prüfen, fertig. Kein Kassenbon? Verwerfen.", Inbox.receipts.length)}
@@ -1976,10 +2005,10 @@ PAGES.inbox = function () {
   const doneAll = DB.transactions.filter(t => (t.ext_id || t.split_of) && t.date >= cut).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
   const done = doneAll.filter(t => S.bsrc === "auto" ? srcOf(t)[0] === "auto" : S.bsrc === "me" ? srcOf(t)[0] === "me" : true);
   if (doneAll.length) body += `<div class="panel"><div class="ph" style="margin:0 0 6px"><div><h2>Übernommen <span class="faint">(${doneAll.length} in 30 Tagen)</span></h2><p class="sub">Alles, was von der ING kam. Eine geänderte Kategorie wird für die Gegenseite gemerkt.</p></div>${segHtml("bsrc", S.bsrc || "all", [["all", "Alle"], ["auto", "Automatisch"], ["me", "Von dir"]])}</div>
-    <table><tbody>${done.slice(0, 80).map(t => `<tr><td style="white-space:nowrap">${dFmt(t.date)}</td><td><div class="t-desc">${esc(baseDesc(t.description))}${t.status === "pending" ? ' <span class="pill-p">vorgemerkt</span>' : ""}</div><div class="t-note">${esc(acc(t.account_id)?.name)}${t.bank?.merchant && t.bank.merchant !== baseDesc(t.description) ? " · Bank: " + esc(t.bank.merchant) : ""}</div>${(() => { const mi = t.bank && !t.split && !t.split_of ? mailInfo({ purpose: t.bank.purpose, amount: bankAmt(t), date: t.date }) : null; return mi ? `<div class="t-note minfo">${ic(mi.kind === "amazon" ? "box" : "mail", 12)}${esc(mi.text.slice(0, 160))}</div>` : ""; })()}</td><td><span class="src ${srcOf(t)[0]}">${srcOf(t)[1]}</span></td>
+    <table><tbody>${done.slice(0, 80).map(t => `<tr><td style="white-space:nowrap">${dFmt(t.date)}</td><td><div class="t-desc">${esc(baseDesc(t.description))}${t.status === "pending" ? ' <span class="pill-p">vorgemerkt</span>' : ""}</div><div class="t-note">${esc(acc(t.account_id)?.name)}${t.bank?.merchant && t.bank.merchant !== baseDesc(t.description) ? " · Bank: " + esc(t.bank.merchant) : ""}</div>${tagLine("tx:" + t.id, t.tag_ids.map(tagName).filter(Boolean), bankTagSug(t.bank?.key, t.category_id).slice(0, 2), cat(t.category_id))}${(() => { const mi = t.bank && !t.split && !t.split_of ? mailInfo({ purpose: t.bank.purpose, amount: bankAmt(t), date: t.date }) : null; return mi ? `<div class="t-note minfo">${ic(mi.kind === "amazon" ? "box" : "mail", 12)}${esc(mi.text.slice(0, 160))}</div>` : ""; })()}</td><td><span class="src ${srcOf(t)[0]}">${srcOf(t)[1]}</span></td>
       <td><select data-act="autocat" data-id="${t.id}">${DB.categories.map(c => `<option value="${c.id}"${c.id === t.category_id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select></td><td class="num ${t.amount > 0 ? "pos" : "neg"}"><b>${seur(t.amount)}</b></td>
       <td class="num" style="white-space:nowrap">${t.ext_id || t.split_of ? `<button class="btn ghost sm" data-act="splittx" data-id="${t.split_of || t.id}" title="Aufteilen">${ic("split", 15)}</button>` : ""}${(t.auto || t.via === "chosen") && !t.split && !t.split_of ? `<button class="btn ghost sm" data-act="bankundo" data-id="${t.id}" title="Zuordnung aufheben: zurück in Neue Umsätze">${ic("repeat", 15)}</button>` : ""}<button class="btn ghost sm" data-act="edittx" data-id="${t.id}">${ic("edit", 15)}</button></td></tr>`).join("")}</tbody></table></div>`;
-  body += goneHtml;
+  body += goneHtml + `<datalist id="alltags">${tagsByUsage().map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>`;
   const todo = Inbox.queue.length + Inbox.receipts.length + Inbox.orphans.length;
   return head("Neue Umsätze", !d ? "Von der ING abgerufen" : todo ? `${todo} ${todo === 1 ? "Eintrag wartet" : "Einträge warten"} auf dich` : "Nichts zu tun", d ? inboxHeadRight() : "") + body;
 };
@@ -2000,6 +2029,8 @@ document.addEventListener("click", async e => {
       case "hsort": { const col = v === "name" || v === "year" ? v : Number(v), cur = S.hsort; const first = col === "name" ? "asc" : "desc"; S.hsort = !cur || String(cur.col) !== String(col) ? { col, dir: first } : cur.dir === first ? { col, dir: first === "desc" ? "asc" : "desc" } : null; saveUI(); render(); break; }
       case "adddepot": depotDialog(); break;
       case "bankcat": bookQueued(v, id, true); toast("Gebucht und gemerkt"); break;
+      case "qtagadd": qtagAdd(el.dataset.k, v); break;
+      case "qtagrm": qtagChange(el.dataset.k, l => l.filter(t => t !== v)); break;
       case "bankignore": { const q = Inbox.queue.find(x => x.id === v); ignoreQueued(v, !!q?.internal); toast(q?.internal ? "Umbuchung ignoriert, künftig automatisch" : "Ignoriert"); break; }
       case "bankedit": { const q = Inbox.queue.find(x => x.id === v); if (!q) break; const c = q.amount > 0 ? catByName("Einnahmen") : DB.categories.find(c => !["Einnahmen", "Depot", "Investieren"].includes(c.name)); const tx = bookQueued(v, (c || DB.categories[0]).id, false); if (tx) txDialog(tx); break; }
       case "inboxreceipt": openInboxReceipt(v); break;
@@ -2077,6 +2108,16 @@ document.addEventListener("click", async e => {
       case "import": $("#importFile").click(); break;
     }
   } catch (err) { if (err.name !== "AbortError") { console.error(err); toast("Fehler: " + err.message); } }
+});
+// Tag-Eingabe an Bankbuchungen: Enter oder Komma übernimmt, Auswahl aus der Liste ebenfalls
+document.addEventListener("keydown", e => {
+  if (!e.target.classList?.contains("qtin")) return;
+  if (e.key === "Enter" || e.key === ",") { e.preventDefault(); const k = e.target.dataset.k, val = e.target.value; e.target.value = ""; qtagAdd(k, val); }
+  else if (e.key === "Backspace" && !e.target.value) { const k = e.target.dataset.k; qtagChange(k, l => l.slice(0, -1)); }
+});
+document.addEventListener("input", e => {
+  if (!e.target.classList?.contains("qtin") || (e.inputType && e.inputType !== "insertReplacementText")) return; // nur Auswahl aus der Vorschlagsliste
+  const k = e.target.dataset.k, val = e.target.value; if (DB.tags.some(t => t.name === val)) { e.target.value = ""; qtagAdd(k, val); }
 });
 document.addEventListener("change", e => {
   const el = e.target, a = el.dataset?.act;
