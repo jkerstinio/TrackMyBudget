@@ -359,7 +359,7 @@ const Store = {
       for await (const [n, fh] of rd.entries()) if (fh.kind === "file" && /\.pdf$/i.test(n)) await Drive.write(n, await (await fh.getFile()).arrayBuffer(), "application/pdf", dst);
     } catch { }
   },
-  leaveDrive() { localStorage.removeItem("tmb-store"); try { sessionStorage.removeItem("tmb-gtok"); } catch { } location.reload(); },
+  leaveDrive() { localStorage.removeItem("tmb-store"); localStorage.removeItem("tmb-ghint"); try { sessionStorage.removeItem("tmb-gtok"); } catch { } location.reload(); },
   async reauth() { await Drive.signIn(); if (this.mode !== "drive") await this.loadDrive(); else { this.error = null; this.errKind = null; if (this.dirty.size) await this.flush(); } },
   loadLocal() { this.mode = "local"; try { Object.assign(DB, JSON.parse(localStorage.getItem("tmb-db") || "{}")); } catch { } this.afterLoad(); },
   afterLoad() {
@@ -422,12 +422,14 @@ const Drive = {
   // braucht einen Klick (Popup). Ist die Freigabe schon erteilt, schließt sich das Fenster sofort wieder.
   async signIn() {
     await this.gis();
-    return new Promise((res, rej) => {
-      const tc = google.accounts.oauth2.initTokenClient({ client_id: GDRIVE.clientId, scope: GDRIVE.scope,
+    let hint = null; try { hint = localStorage.getItem("tmb-ghint"); } catch { }
+    await new Promise((res, rej) => {
+      const tc = google.accounts.oauth2.initTokenClient({ client_id: GDRIVE.clientId, scope: GDRIVE.scope, ...(hint ? { hint, prompt: "" } : {}),
         callback: r => { if (r.error) return rej(new Error(r.error_description || r.error)); this.token = r.access_token; this.exp = Date.now() + (Number(r.expires_in) - 120) * 1000; try { sessionStorage.setItem("tmb-gtok", JSON.stringify({ t: this.token, e: this.exp })); } catch { } res(); },
         error_callback: e => rej(new Error(e?.type === "popup_closed" ? "Anmeldung abgebrochen" : e?.type === "popup_failed_to_open" ? "Popup blockiert – bitte Popups für diese Seite erlauben" : "Anmeldung fehlgeschlagen")) });
       tc.requestAccessToken();
     });
+    if (!hint) try { const u = await (await this.api("about?fields=user(emailAddress)")).json(); if (u.user?.emailAddress) localStorage.setItem("tmb-ghint", u.user.emailAddress); } catch { }
   },
   restore() { try { const o = JSON.parse(sessionStorage.getItem("tmb-gtok") || "null"); if (o && o.e > Date.now()) { this.token = o.t; this.exp = o.e; return true; } } catch { } return false; },
   valid() { return !!this.token && this.exp > Date.now(); },
