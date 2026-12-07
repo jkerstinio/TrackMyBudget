@@ -300,6 +300,7 @@ const SVGP = {
   trend: '<polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/>',
   chevron: '<polyline points="6 9 12 15 18 9"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
+  unlink: '<path d="M18.84 12.25l1.72-1.71a4.5 4.5 0 0 0-6.36-6.37l-1.71 1.72"/><path d="M5.17 11.75l-1.71 1.71a4.5 4.5 0 0 0 6.36 6.37l1.71-1.72"/><line x1="8" y1="2" x2="8" y2="5"/><line x1="2" y1="8" x2="5" y2="8"/><line x1="16" y1="19" x2="16" y2="22"/><line x1="19" y1="16" x2="22" y2="16"/>',
   receipt: '<path d="M4 2v20l3-2 3 2 3-2 3 2 3-2 1 1V2z"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/>',
 };
 const ic = (n, s = 18, w = 1.8) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${SVGP[n] || ""}</svg>`;
@@ -791,7 +792,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.07-1";
+const APP_VERSION = "2026.12.07-2";
 const Update = {
   latest: null,
   async check() {
@@ -1829,7 +1830,8 @@ function processInbox() {
     }
     // von Hand erfasst (z. B. vor dem Stichtag oder direkt nach dem Einkauf)
     // Vorgebuchte Wiederkehrende (z. B. Handyrechnung geplant am 10., abgebucht am 16.) dürfen weiter auseinanderliegen
-    t = DB.transactions.filter(x => !x.ext_id && !x.split_of && x.account_id === accId && Math.abs(x.amount - it.amount) < 0.005 && nearDate(x.date, it.date, x.recurring_id ? 10 : 3))
+    const free = !ackHas(it.id, "nolink"); // "Verknüpfung lösen": nicht wieder automatisch verknüpfen oder buchen
+    t = !free ? null : DB.transactions.filter(x => !x.ext_id && !x.split_of && x.account_id === accId && Math.abs(x.amount - it.amount) < 0.005 && nearDate(x.date, it.date, x.recurring_id ? 10 : 3))
       .sort((a, b) => Math.abs(dayDiff(a.date, it.date)) - Math.abs(dayDiff(b.date, it.date)))[0];
     if (t) {
       linkBank(t, it); t.via = "link"; t.booked_at = new Date().toISOString(); byExt.set(it.id, t); changed = true;
@@ -1838,10 +1840,10 @@ function processInbox() {
       continue;
     }
     // Wiederkehrend mit Verrechnung (Gehalt minus Jobrad o. Ä.)
-    const bt = bookBundle(it, accId);
+    const bt = free && bookBundle(it, accId);
     if (bt) { byExt.set(it.id, bt); changed = true; continue; }
     // Wiederkehrend
-    const r = DB.recurring.find(r => r.account_id === accId && r.next_due_date && Math.abs(r.amount - it.amount) <= Math.max(0.01, Math.abs(r.amount) * .01) && dayDiff(r.next_due_date, it.date) >= -10 && dayDiff(r.next_due_date, it.date) <= 6);
+    const r = free && DB.recurring.find(r => r.account_id === accId && r.next_due_date && Math.abs(r.amount - it.amount) <= Math.max(0.01, Math.abs(r.amount) * .01) && dayDiff(r.next_due_date, it.date) >= -10 && dayDiff(r.next_due_date, it.date) <= 6);
     if (r) {
       const tx = createFromBank(it, { category_id: r.category_id, description: r.description, tag_ids: r.tag_ids, recurring_id: r.id }, "recurring");
       r.next_due_date = advance(r.next_due_date, r.frequency, 1); byExt.set(it.id, tx); changed = true; continue;
@@ -2151,7 +2153,7 @@ PAGES.inbox = function () {
   if (doneAll.length) body += `<div class="panel"><div class="ph" style="margin:0 0 6px"><div><h2>Übernommen <span class="faint">(${doneAll.length} in 30 Tagen)</span></h2><p class="sub">Alles, was von der ING kam. Automatisch gebucht wird nur, was zu einer Wiederkehrend-Buchung passt. Eine geänderte Kategorie wird als Vorschlag für die Gegenseite gemerkt.</p></div>${segHtml("bsrc", S.bsrc || "all", [["all", `Alle (${doneAll.length})`], ["auto", `Automatisch (${doneAll.filter(t => srcOf(t)[0] === "auto").length})`], ["me", `Von dir (${doneAll.filter(t => srcOf(t)[0] === "me").length})`]])}</div>
     <table><tbody>${done.slice(0, 80).map(t => `<tr><td style="white-space:nowrap">${dFmt(t.date)}</td><td><div class="t-desc">${esc(baseDesc(t.description))}${t.status === "pending" ? ' <span class="pill-p">vorgemerkt</span>' : ""}</div><div class="t-note">${esc(acc(t.account_id)?.name)}${t.bank?.merchant && t.bank.merchant !== baseDesc(t.description) ? " · Bank: " + esc(t.bank.merchant) : ""} · <span title="${esc(srcOf(t)[1])}">${esc(srcOf(t)[1])}</span>${t.booked_at ? ` am ${stampFmt(t.booked_at)}` : ""}</div>${tagLine("tx:" + t.id, t.tag_ids.map(tagName).filter(Boolean), bankTagSug(t.bank?.key, t.category_id).slice(0, 2), cat(t.category_id))}${(() => { const mi = t.bank && !t.split && !t.split_of ? mailInfo({ purpose: t.bank.purpose, amount: bankAmt(t), date: t.date }) : null; return mi ? `<div class="t-note minfo">${ic(mi.kind === "amazon" ? "box" : "mail", 12)}${esc(mi.text.slice(0, 160))}</div>` : ""; })()}</td><td><span class="src ${srcOf(t)[0]}">${srcOf(t)[1]}</span></td>
       <td><select data-act="autocat" data-id="${t.id}">${DB.categories.map(c => `<option value="${c.id}"${c.id === t.category_id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select></td><td class="num ${t.amount > 0 ? "pos" : "neg"}"><b>${seur(t.amount)}</b></td>
-      <td class="num" style="white-space:nowrap">${t.ext_id || t.split_of ? `<button class="btn ghost sm" data-act="splittx" data-id="${t.split_of || t.id}" title="Aufteilen">${ic("split", 15)}</button>` : ""}${(t.auto || t.via === "chosen") && !t.split && !t.split_of ? `<button class="btn ghost sm" data-act="bankundo" data-id="${t.id}" title="Zuordnung aufheben: zurück in Neue Umsätze">${ic("repeat", 15)}</button>` : ""}<button class="btn ghost sm" data-act="edittx" data-id="${t.id}">${ic("edit", 15)}</button></td></tr>`).join("")}</tbody></table></div>`;
+      <td class="num" style="white-space:nowrap">${t.ext_id || t.split_of ? `<button class="btn ghost sm" data-act="splittx" data-id="${t.split_of || t.id}" title="Aufteilen">${ic("split", 15)}</button>` : ""}${(t.auto || t.via === "chosen") && !t.split && !t.split_of ? `<button class="btn ghost sm" data-act="bankundo" data-id="${t.id}" title="Zuordnung aufheben: zurück in Neue Umsätze">${ic("repeat", 15)}</button>` : ""}${t.ext_id && !((t.auto || t.via === "chosen") && !t.split) ? `<button class="btn ghost sm" data-act="bankunlink" data-id="${t.id}" title="Verknüpfung lösen: deine Buchung bleibt, der Bankumsatz kommt zurück in Neue Umsätze">${ic("unlink", 15)}</button>` : ""}<button class="btn ghost sm" data-act="edittx" data-id="${t.id}">${ic("edit", 15)}</button></td></tr>`).join("")}</tbody></table></div>`;
   body += goneHtml + `<datalist id="alltags">${tagsByUsage().map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>`;
   const todo = Inbox.queue.length + Inbox.receipts.length + Inbox.orphans.length;
   return head("Neue Umsätze", !d ? "Von der ING abgerufen" : todo ? `${todo} ${todo === 1 ? "Eintrag wartet" : "Einträge warten"} auf dich` : "Nichts zu tun", d ? inboxHeadRight() : "") + body;
@@ -2193,6 +2195,14 @@ document.addEventListener("click", async e => {
       case "banksplit": { const q = Inbox.queue.find(x => x.id === v); if (!q) break; const c = cat(q.suggest) || (q.amount > 0 ? catByName("Einnahmen") : catByName("Lebensmittel")) || DB.categories[0]; const tx = bookQueued(v, c.id, false); if (tx) splitDialog(tx); break; }
       case "bankundo": { const t = DB.transactions.find(x => x.id === id); if (!t) break; if (t.recurring_id && t.auto === "recurring") { const r = DB.recurring.find(x => x.id === t.recurring_id); if (r) r.next_due_date = t.date; }
         DB.transactions = DB.transactions.filter(x => x !== t); Store.touch("transactions", "recurring"); processInbox(); render(); toast("Zurück in Neue Umsätze"); break; }
+      case "bankunlink": {
+        const t = DB.transactions.find(x => x.id === id); if (!t?.ext_id) break;
+        if (!confirm("Verknüpfung mit der Bank lösen?\n\nDeine Buchung bleibt bestehen, der Bankumsatz erscheint wieder unter „Neue Umsätze“. Buchst du ihn dort neu, lösch danach deine alte Buchung, sonst zählt er doppelt.")) break;
+        ackAdd(t.ext_id, "nolink");
+        for (const k of ["ext_id", "bank", "status", "via", "auto", "booked_at", "bundle"]) delete t[k];
+        for (const c of DB.transactions) if (c.split_of === t.id) delete c.status;
+        processInbox(); Store.touch("transactions", "bank_ack"); toast("Verknüpfung gelöst, der Umsatz ist wieder unter Neue Umsätze"); break;
+      }
       case "autook": DB.transactions.forEach(t => { if (t.auto) t.reviewed = true; }); Store.touch("transactions"); break;
       case "clearbankrules": if (confirm("Alle gelernten Gegenseiten löschen?")) { DB.bank_rules = []; Store.touch("bank_rules"); } break;
       case "deldepot": { const s = DB.depot_values.find(x => x.id === id); if (s && confirm("Stand vom " + dFmt(s.date) + " löschen" + (s.tx_id != null ? " (die zugehörige Rendite-Buchung wird auch entfernt)" : "") + "?")) { removeDepotValue(s); Store.touch("depot_values", "transactions"); } break; }
