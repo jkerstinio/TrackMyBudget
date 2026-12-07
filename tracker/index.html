@@ -309,6 +309,7 @@ const Store = {
     if (localStorage.getItem("tmb-store") === "drive" && driveOk()) {
       this.wantDrive = true;
       if (Drive.restore()) { try { await this.loadDrive(); } catch (e) { console.warn(e); } }
+      else Drive.gis().catch(() => { });
       return;
     }
     if (this.supported) {
@@ -332,7 +333,8 @@ const Store = {
   },
   async loadDrive() {
     await Drive.open();
-    for (const f of FILES) { const t = await Drive.read(f + ".json"); DB[f] = t ? JSON.parse(t) : []; }
+    const texts = await Promise.all(FILES.map(f => Drive.read(f + ".json")));
+    FILES.forEach((f, i) => DB[f] = texts[i] ? JSON.parse(texts[i]) : []);
     this.mode = "drive"; this.versions = Object.fromEntries(FILES.map(f => [f, Drive.files[f + ".json"]?.version])); this.afterLoad();
   },
   // Mit Google Drive verbinden. upload = aktuelle Daten (Ordner/Browser) nach Drive übernehmen
@@ -433,11 +435,14 @@ const Drive = {
   },
   // Hauptordner "TrackMyBudget" (vom Tracker oder vom Sammler angelegt, erkennbar am appProperty tmb=root)
   async open() {
+    let id = null; try { id = localStorage.getItem("tmb-droot"); } catch { }
+    if (id) { this.root = id; try { await this.refresh(); if (Object.keys(this.files).length || Object.keys(this.sub).length) return; } catch { } }
     const f = (await this.list("appProperties has { key='tmb' and value='root' }"))[0];
     this.root = f ? f.id : await this.mkdir("TrackMyBudget", null, { tmb: "root" });
+    try { localStorage.setItem("tmb-droot", this.root); } catch { }
     await this.refresh();
   },
-  async refresh() { this.files = {}; for (const f of await this.list(`'${this.root}' in parents`)) if (f.mimeType.endsWith("folder")) this.sub[f.name] = f.id; else this.files[f.name] = f; },
+  async refresh() { this.at = Date.now(); this.files = {}; for (const f of await this.list(`'${this.root}' in parents`)) if (f.mimeType.endsWith("folder")) this.sub[f.name] = f.id; else this.files[f.name] = f; },
   async folder(name) { return this.sub[name] ||= await this.mkdir(name, this.root); },
   async read(name) { const f = this.files[name]; return f ? (await this.api(`files/${f.id}?alt=media`)).text() : null; },
   async write(name, body, mime = "application/json", parent) {
@@ -1599,7 +1604,8 @@ async function loadInbox(force) {
   if (Store.mode === "drive") {
     try {
       if (!Drive.valid()) return;
-      await Drive.refresh(); const f = Drive.files["bank_inbox.json"], v = f ? f.version : 0;
+      if (Date.now() - (Drive.at || 0) > 5000) await Drive.refresh();
+      const f = Drive.files["bank_inbox.json"], v = f ? f.version : 0;
       if (!force && v === Inbox.mtime) return;
       Inbox.mtime = v; Inbox.data = f ? JSON.parse(await Drive.read("bank_inbox.json")) : null;
     } catch (e) { console.warn(e); return; }
