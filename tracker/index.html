@@ -33,6 +33,8 @@ input[type=range]{padding:0;accent-color:var(--accent)}
 .app{display:flex;min-height:100vh}
 .sidebar{width:var(--sidebar);flex-shrink:0;border-right:1px solid var(--border);padding:28px 20px;height:100vh;position:sticky;top:0;display:flex;flex-direction:column;gap:22px;background:var(--bg)}
 .brand{display:flex;align-items:center;gap:10px;padding:0 4px;font-weight:800;font-size:17px;letter-spacing:-.02em}
+.ver{font-size:11px;font-weight:600;color:var(--text-muted);letter-spacing:0;margin-left:auto;white-space:nowrap}
+.upd{display:block;width:100%;margin:8px 0 0;padding:6px 10px;border:0;border-radius:9px;background:var(--accent);color:#fff;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;text-align:left}
 .logo{width:32px;height:32px;border-radius:9px;background:var(--accent);display:flex;align-items:center;justify-content:center;color:#fff}
 .gf{display:flex;flex-direction:column;gap:8px}
 .gf select,.gf input{font-size:13px;font-weight:600;padding:9px 12px}
@@ -787,6 +789,19 @@ const NAV = [["overview", "Übersicht", "home"], ["inbox", "Neue Umsätze", "inb
 const PAGES = {};
 function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.next_due_date && r.next_due_date <= t).length; }
 let gfOpen = null;
+// Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
+// Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
+const APP_VERSION = "2026.12.07-1";
+const Update = {
+  latest: null,
+  async check() {
+    if (!/^https?:$/.test(location.protocol)) return;
+    try {
+      const m = (await (await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" })).text()).match(/const APP_VERSION = "([^"]+)"/);
+      if (m && m[1] !== this.latest) { this.latest = m[1]; if (Store.mode !== "none") render(); }
+    } catch { }
+  },
+};
 function sidebar() {
   const [f, t] = bounds(), due = dueCount();
   const accOpts = [["weighted", "Gesamt (gewichtet)"], ...DB.accounts.map(a => [String(a.id), a.name]), ["all", "Alle Konten"]];
@@ -795,7 +810,7 @@ function sidebar() {
     ${S.rmode === "months" ? `<div class="seg">${[3, 6, 12, 24].map(n => `<button data-act="gfmonths" data-v="${n}" class="${S.months === n ? "on" : ""}">${n} Mon.</button>`).join("")}</div>` : ""}
     ${S.rmode === "year" ? `<div class="fchips" style="margin:0">${years().map(y => fchip("gfyear", S.year === y, y, `data-v="${y}"`)).join("")}${fchip("gfyear", S.year === "all", "Gesamter Zeitraum", 'data-v="all"')}</div>` : ""}
     ${S.rmode === "custom" ? `<div style="display:flex;gap:6px;align-items:center"><input type="month" value="${f}" data-act="from"><span>–</span><input type="month" value="${t}" data-act="to"></div>` : ""}</div>`;
-  return `<aside class="sidebar"><div class="brand"><div class="logo">${ic("wallet", 18)}</div>Budget</div>
+  return `<aside class="sidebar"><div class="brand"><div class="logo">${ic("wallet", 18)}</div>Budget<span class="ver" title="Version dieser Seite${Update.latest === APP_VERSION ? " – aktuell" : ""}">v${APP_VERSION}</span></div>${Update.latest && Update.latest !== APP_VERSION ? `<button class="upd" data-act="appreload" title="Auf GitHub liegt v${esc(Update.latest)}">Neue Version – neu laden</button>` : ""}
   <div class="gf"><div class="gfi"><button class="gfc${gfOpen === "account" ? " open" : ""}" data-act="gfopen" data-v="account"><span>${esc(accountLabel())}</span>${ic("chevron", 13, 2.2)}</button>${gfOpen === "account" ? accPanel : ""}</div>
   <div class="gfi"><button class="gfc${gfOpen === "range" ? " open" : ""}" data-act="gfopen" data-v="range"><span>${rangeLabel()}</span>${ic("chevron", 13, 2.2)}</button>${gfOpen === "range" ? rangePanel : ""}</div></div>
   <nav class="nav">${NAV.map(([k, n, i]) => `<button data-act="view" data-v="${k}" class="${S.view === k ? "active" : ""}">${ic(i)}${n}${k === "recurring" && due ? `<span class="badge-n">${due}</span>` : ""}${k === "inbox" && inboxCount() ? `<span class="badge-n" style="background:var(--accent)">${inboxCount()}</span>` : ""}</button>`).join("")}</nav>
@@ -2167,6 +2182,7 @@ document.addEventListener("click", async e => {
       case "maildone": { const w = waitingMail().find(x => x.id === v); discard(v, "mail_done", w ? { title: w.title, from: w.kind, date: w.date, amount: w.amount } : {}); break; }
       case "restore": restoreAck(v); toast("Wiederhergestellt"); break;
       case "inboxhelp": inboxHelp(); break;
+      case "appreload": location.reload(); break;
       case "collectorguide": collectorGuide(); break;
       case "inboxreload": await loadInbox(true); toast("Neu eingelesen"); break;
       case "banksince": { const val = $("#sinceInp")?.value; if (!val) break; DB.bank_ack = DB.bank_ack.filter(a => a.kind !== "since"); DB.bank_ack.push({ id: val, kind: "since", at: todayStr() }); processInbox(); Store.touch("bank_ack"); break; }
@@ -2300,7 +2316,8 @@ document.addEventListener("drop", e => { if (!hasFiles(e)) return; e.preventDefa
 
 /* ============================ Start ============================ */
 Store.init().then(() => { render(); return loadInbox(); }).catch(e => { console.error(e); render(); });
-window.addEventListener("focus", () => loadInbox());
+window.addEventListener("focus", () => { loadInbox(); Update.check(); });
+Update.check(); setInterval(() => { if (!document.hidden) Update.check(); }, 600000);
 // ungespeicherte Änderungen: Browser fragt vor dem Schließen oder Neuladen nach
 window.addEventListener("beforeunload", e => { if (Store.dirty.size || Store.flushing) { e.preventDefault(); e.returnValue = ""; } }); setInterval(() => { if (!document.hidden) loadInbox(); }, 120000);
 </script>
