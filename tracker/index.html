@@ -588,16 +588,40 @@ function detectMerchant(lines) {
   const first = lines.find(l => /[A-Za-zÄÖÜäöü]{3,}/.test(l));
   return first ? cleanName(first) : null;
 }
+const MONTHS = { jan: 1, feb: 2, mar: 3, "mär": 3, apr: 4, may: 5, mai: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, okt: 10, nov: 11, dec: 12, dez: 12 };
 function detectDate(lines) {
-  const ordered = [...lines.filter(l => /datum/i.test(l)), ...lines];
+  const ordered = [...lines.filter(l => /datum|\bdate\b/i.test(l)), ...lines];
   for (const line of ordered) {
     for (const m of line.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) { const d = validDate(+m[1], +m[2], +m[3]); if (d) return d; }
     for (const m of line.matchAll(/\b(\d{2})\.(\d{2})\.(\d{4})\b/g)) { const d = validDate(+m[3], +m[2], +m[1]); if (d) return d; }
     for (const m of line.matchAll(/\b(\d{2})\.(\d{2})\.(\d{2})\b/g)) { const d = validDate(2000 + +m[3], +m[2], +m[1]); if (d) return d; }
+    for (const m of line.matchAll(/\b([A-Za-zä]{3,9})\.?\s+(\d{1,2}),\s*(\d{4})\b/g)) { const mo = MONTHS[m[1].slice(0, 3).toLowerCase()], d = mo && validDate(+m[3], mo, +m[2]); if (d) return d; }
+    for (const m of line.matchAll(/\b(\d{1,2})\.?\s+([A-Za-zä]{3,9})\.?\s+(\d{4})\b/g)) { const mo = MONTHS[m[2].slice(0, 3).toLowerCase()], d = mo && validDate(+m[3], mo, +m[1]); if (d) return d; }
   }
   return null;
 }
-function parseReceiptText(text) {
+// Rechnungen (Telefon, Abos, Online-Shops): keine Artikelliste, nur der Endbetrag als eine Position
+const INV_MARK = /rechnungsnummer|rechnungsbetrag|zu zahlender betrag|kundennummer|invoice (number|no)|receipt number|amount (paid|due)|order (number|confirmation)|bestellnummer/i;
+const INV_TOTALS = [/zu zahlender betrag|zahlbetrag|amount paid|bezahlter betrag|betrag bezahlt/i, /amount due|rechnungsbetrag|rechnungssumme|gesamtbetrag|endbetrag|gesamtsumme|grand total|total amount/i, /^\s*(total|summe|gesamt)\b(?!.*(excl|ohne|netto))/i];
+const INV_MONEY = /(?:€|eur)?\s*(-?\d{1,3}(?:[.,]\d{3})*[.,]\d{2}|-?\d+[.,]\d{2})(?!\d)/gi;
+const invNum = s => parseFloat(s.at(-3) === "," ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, ""));
+function invoiceTotal(lines) {
+  for (const [k, re] of INV_TOTALS.entries()) {
+    let v = null;
+    for (const l of lines) if (re.test(l)) { const a = [...l.matchAll(INV_MONEY)]; if (a.length) { v = invNum(a[a.length - 1][1]); if (k < 2) return v; } }
+    if (v != null) return v;
+  }
+  return null;
+}
+function parseInvoice(lines, r, hint) {
+  const total = invoiceTotal(lines), merchant = hint || (MERCHANTS.some(([n]) => n === r.merchant) ? null : r.merchant);
+  const out = { merchant, date: r.date, total, payment: r.payment, invoice: true, warnings: [],
+    items: [{ name: merchant || "Rechnung", amount: total ?? 0, quantity: 1, unit_price: null, discount: 0, tax_class: null, net: total ?? 0 }] };
+  if (!out.date) out.warnings.push("Datum nicht erkannt");
+  if (total == null) out.warnings.push("Im PDF steht kein Betrag. Bitte unten eintragen.");
+  return out;
+}
+function parseReceiptText(text, hint) {
   const lines = text.split(/\r?\n/).map(l => l.trimEnd()).filter(l => l.trim());
   const r = { merchant: detectMerchant(lines), date: detectDate(lines), total: null, payment: null, items: [], warnings: [] };
   if (/visa|mastercard|girocard|ec-karte|maestro|kartenzahlung|contactless|kontaktlos/i.test(text)) r.payment = "card";
@@ -632,6 +656,10 @@ function parseReceiptText(text) {
     if (v > 0 && v < r.total) { r.items.push({ name: "Gutschein", amount: -v, quantity: 1, unit_price: null, discount: 0, tax_class: null }); r.total = r2(r.total - v); r.voucher = v; }
   }
   r.items.forEach(i => i.net = r2(i.amount + i.discount));
+  // kein Kassenbon eines bekannten Markts und Artikel ergeben nicht die Summe -> als Rechnung lesen
+  const shop = MERCHANTS.some(([, re]) => re.test(lines.slice(0, 10).join("\n")));
+  const fits = r.total != null && r.items.length && Math.abs(sum(r.items.map(i => i.net)) - r.total) <= 0.01;
+  if (!shop && !fits && (INV_MARK.test(text) || (r.total == null && !r.items.length))) return parseInvoice(lines, r, hint);
   if (!r.merchant) r.warnings.push("Händler nicht erkannt");
   if (!r.date) r.warnings.push("Datum nicht erkannt");
   if (r.total == null) r.warnings.push("Summe nicht erkannt");
@@ -714,9 +742,9 @@ async function pdfToText(buf) {
   if (!text.trim()) throw new Error("Das PDF enthält keinen Text (vermutlich ein Scan). Fotos und Scans kann diese Version nicht lesen.");
   return text;
 }
-async function readReceipt(file) {
+async function readReceipt(file, hint) {
   if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") throw new Error("Nur PDF-Belege werden unterstützt (Fotos/OCR gibt es in dieser Version nicht).");
-  const text = await pdfToText(await file.arrayBuffer()), parsed = parseReceiptText(text), learned = learnedMap();
+  const text = await pdfToText(await file.arrayBuffer()), parsed = parseReceiptText(text, hint), learned = learnedMap();
   parsed.items.forEach(it => {
     const r = classifyItem(it.name, learned), c = catByName(r.category) || catByName(DEFAULT_CATEGORY) || DB.categories[0];
     it.category_id = c.id; it.source = c.name === r.category ? r.source : "default"; it.deposit = isDeposit(it.name);
@@ -1013,7 +1041,7 @@ function receiptDialog(file, draft, info, link) {
       const f = new FormData(ev.target), accId = Number(f.get("account")); if (!accId) { $("#rerr", d).innerHTML = `<div class="errbox">Bitte ein Konto wählen.</div>`; return; }
       const rest = $("#tagBox input", d)?.value.trim(); if (rest) st.tags.push(rest.replace(/^#/, ""));
       confirmReceipt({ merchant: f.get("merchant").trim(), date: f.get("date"), account_id: accId, tags: st.tags, items: st.kept.map(i => ({ name: draft.items[i].name, quantity: draft.items[i].quantity, amount: r2(val(i)), category_id: st.cat[i] })), link });
-      if (link?.receiptId) { ackAdd(link.receiptId, "receipt_done"); Store.touch("bank_ack"); processInbox(); }
+      if (link?.receiptId) { ackAdd(link.receiptId, "receipt_done"); ackSiblings(Inbox.receipts.find(x => x.id === link.receiptId)); Store.touch("bank_ack"); processInbox(); }
       try { localStorage.setItem("tmb-last-acc", accId); } catch { }
       receiptQueue.shift(); closeDialog(); toast("Beleg gebucht"); if (receiptQueue.length) setTimeout(nextReceipt, 150);
     };
@@ -1702,7 +1730,11 @@ function enrich(it) {
 function processInbox() {
   const d = Inbox.data; Inbox.queue = []; Inbox.orphans = []; Inbox.receipts = [];
   if (!d) return;
-  Inbox.receipts = (d.mail?.receipts || []).filter(r => !ackHas(r.id, "receipt_done"));
+  // mehrere PDFs einer Mail (Rechnung + Quittung) als ein Beleg
+  const byMail = new Map();
+  for (const r of d.mail?.receipts || []) { const k = r.gm_id || r.id; byMail.set(k, [...(byMail.get(k) || []), r]); }
+  Inbox.receipts = [...byMail.values()].map(g => ({ ...(g.find(x => /receipt|quittung|beleg|ebon|kassenbon/i.test(x.file)) || g[0]), ids: g.map(x => x.id), pdfs: g.length }))
+    .filter(r => !r.ids.some(i => ackHas(i, "receipt_done")));
   const back2 = DB.bank_ack.filter(a => a.kind === "receipt_restore" && Inbox.receipts.some(r => r.id === a.id));
   if (back2.length) { DB.bank_ack = DB.bank_ack.filter(a => !back2.includes(a)); Store.dirty.add("bank_ack"); }
   const back = DB.transactions.filter(t => t.auto === "rule" && t.bank && GENERIC_KEYS.has(t.bank.key) && !t.split);
@@ -1874,17 +1906,39 @@ async function inboxFile(name) {
   return (await dir.getFileHandle(name)).getFile();
 }
 // Beleg aus Gmail lesen und der passenden Bankbuchung zuordnen
+function senderName(from) {
+  const m = (from || "").match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>/);
+  const name = (m ? m[1] : "").replace(/\s+via\s+.*$/i, "").replace(/,?\s+(limited|ltd\.?|gmbh|ag|inc\.?|llc|se|kg|co\. kg)\b.*$/i, "").trim();
+  if (name && !name.includes("@")) return name;
+  const dom = ((m ? m[2] : from || "").split("@")[1] || "").split(".").slice(-2)[0] || "";
+  return dom && !/^(gmail|googlemail|web|gmx|outlook|hotmail|yahoo|icloud|stripe|paypal)$/i.test(dom) ? dom[0].toUpperCase() + dom.slice(1) : "";
+}
+// weitere PDFs derselben Mail (z. B. Rechnung + Quittung) zusammen mit dem angezeigten Beleg abhaken
+const ackSiblings = r => (r?.ids || []).filter(i => i !== r.id).forEach(i => { if (!ackHas(i, "receipt_done")) DB.bank_ack.push({ id: i, kind: "receipt_done", at: todayStr(), of: r.id }); });
 async function openInboxReceipt(rid) {
   const r = Inbox.receipts.find(x => x.id === rid); if (!r) return;
   openDialog(`<div class="dlg"><h2>Beleg wird gelesen…</h2><p class="sub" style="margin:0">${esc(r.subject || r.file)}</p></div>`);
   try {
-    const file = await inboxFile(r.file), draft = await readReceipt(file), total = draft.total;
+    const file = await inboxFile(r.file), draft = await readReceipt(file, senderName(r.from)), inv = draft.invoice;
     const date = draft.date || r.date;
-    let tx = total != null && DB.transactions.filter(t => t.ext_id && !t.split && !t.split_of && Math.abs(bankAmt(t) + total) < 0.015 && nearDate(t.date, date, 4)).sort((a, b) => Math.abs(dayDiff(a.date, date)) - Math.abs(dayDiff(b.date, date)))[0];
-    if (!tx && total != null) {
-      const q = Inbox.queue.find(v => Math.abs(v.amount + total) < 0.015 && nearDate(v.date, date, 4));
-      if (q) tx = bookQueued(q.id, (catByName("Lebensmittel") || DB.categories[0]).id, false);
+    // Rechnungen werden oft erst Tage bis Wochen später abgebucht (Lastschrift)
+    const near = d => nearDate(d, date, 4) || (inv && dayDiff(date, d) >= 0 && dayDiff(date, d) <= 21);
+    const txs = DB.transactions.filter(t => t.ext_id && !t.split && !t.split_of && bankAmt(t) < 0 && near(t.date)), byDist = (a, b) => Math.abs(dayDiff(a.date, date)) - Math.abs(dayDiff(b.date, date));
+    let tx = draft.total != null ? txs.filter(t => Math.abs(bankAmt(t) + draft.total) < 0.015).sort(byDist)[0] : null;
+    let q = !tx && draft.total != null ? Inbox.queue.filter(v => Math.abs(v.amount + draft.total) < 0.015 && near(v.date)).sort(byDist)[0] : null;
+    // kein Betrag im PDF (z. B. Bestellbestätigung): die eine Buchung mit dem Händlernamen nehmen
+    if (draft.total == null) {
+      const words = (draft.merchant || "").toLowerCase().match(/[a-zäöüß]{4,}/g) || [], named = o => words.some(w => JSON.stringify(o).toLowerCase().includes(w));
+      const a = words.length ? txs.filter(t => named([t.description, t.bank])) : [], b = words.length ? Inbox.queue.filter(v => v.amount < 0 && near(v.date) && named(v)) : [];
+      if (a.length + b.length === 1) {
+        tx = a[0]; q = b[0]; draft.total = r2(-(tx ? bankAmt(tx) : q.amount)); draft.items[0].amount = draft.items[0].net = draft.total;
+        draft.warnings = ["Im PDF steht kein Betrag. Übernommen aus der Bankbuchung."];
+      }
     }
+    // Rechnung ohne gelernte Kategorie: "Sonstiges" statt "Lebensmittel" vorschlagen, als unsicher markiert
+    if (inv && draft.items[0].source === "default") draft.items[0].category_id = (catByName("Sonstiges") || cat(draft.items[0].category_id)).id;
+    if (q) tx = bookQueued(q.id, inv ? q.suggest || draft.items[0].category_id : (catByName("Lebensmittel") || DB.categories[0]).id, false);
+    if (inv && tx?.category_id && (!q || q.suggest)) draft.items.forEach(i => { i.category_id = tx.category_id; i.source = "rule"; });
     receiptDialog(file, draft, "", { tx, receiptId: r.id });
   } catch (e) { openDialog(`<div class="dlg"><h2>Beleg nicht lesbar</h2><div class="errbox">${esc(e.message)}</div><div class="actions"><button class="btn" data-act="receiptdone" data-v="${esc(rid)}">Beleg verwerfen</button><button class="btn primary" data-act="closedlg">OK</button></div></div>`); }
 }
@@ -1897,7 +1951,7 @@ function discard(id, kind, info) {
 }
 function restoreAck(id) {
   const a = DB.bank_ack.find(x => x.id === id && x.discarded); if (!a) return;
-  DB.bank_ack = DB.bank_ack.filter(x => x !== a);
+  DB.bank_ack = DB.bank_ack.filter(x => x !== a && x.of !== id);
   // Beleg: ist die PDF schon gelöscht, entfernt der Sammler TMB/erledigt in Gmail und lädt sie neu
   if (a.kind === "receipt_done" && a.gm_id) DB.bank_ack.push({ id, kind: "receipt_restore", gm_id: a.gm_id, at: todayStr() });
   Store.touch("bank_ack"); processInbox(); render();
@@ -1980,8 +2034,8 @@ PAGES.inbox = function () {
     body += `<div class="panel">${stepH(++n, "Umsätze zuordnen", "Optional Tags setzen (z. B. #Urlaub, #Weihnachten), dann Kategorie wählen: das bucht den Umsatz. Bei bekannter Gegenseite reicht ein Klick auf den Vorschlag.", Inbox.queue.length)}
       ${groups.map(([a, vs]) => (a ? `<div class="grp">${accPill(a)} <span class="faint">· ${vs.length} offen · ${seur(r2(sum(vs.map(v => v.amount))))}</span></div>` : "") + vs.map(qRow).join("")).join("")}</div>`;
   }
-  if (Inbox.receipts.length) body += `<div class="panel">${stepH(++n, "Belege zuordnen", "Öffnet den Beleg: passende Bankbuchung wählen, Positionen prüfen, fertig. Kein Kassenbon? Verwerfen.", Inbox.receipts.length)}
-    ${Inbox.receipts.map(r => `<div class="bq"><div class="bqh"><div class="bqm"><b>${esc(r.subject || r.file)}</b><small>${dFmt(r.date)} · ${esc(r.from || "")}</small></div>
+  if (Inbox.receipts.length) body += `<div class="panel">${stepH(++n, "Belege zuordnen", "Kassenbons werden nach Kategorien aufgeteilt, Rechnungen mit dem Endbetrag der passenden Bankbuchung zugeordnet. Nichts zu buchen? Verwerfen.", Inbox.receipts.length)}
+    ${Inbox.receipts.map(r => `<div class="bq"><div class="bqh"><div class="bqm"><b>${esc(r.subject || r.file)}</b><small>${dFmt(r.date)} · ${esc(senderName(r.from) || r.from || "")}${r.pdfs > 1 ? ` · ${r.pdfs} PDFs` : ""}</small></div>
       <div style="display:flex;gap:4px;align-items:center"><button class="btn sm primary" data-act="inboxreceipt" data-v="${esc(r.id)}">${ic("receipt", 14)}Zuordnen</button><button class="lnk" data-act="receiptdone" data-v="${esc(r.id)}" title="Kein Beleg für eine Buchung. Lässt sich unter „Verworfen“ zurückholen.">Verwerfen</button></div></div></div>`).join("")}</div>`;
   if (Inbox.queue.length && Inbox.receipts.length) body = body.slice(0, stepsAt) + `<div class="steps">${body.slice(stepsAt)}</div>`;
   if (Inbox.orphans.length) body += `<div class="panel">${stepH(++n, "Vorgemerkt, aber nie gebucht", "Die Bank führt diese Umsätze nicht mehr (z. B. storniert oder mit anderem Betrag gebucht). Löschen oder behalten?", Inbox.orphans.length)}
@@ -2034,7 +2088,7 @@ document.addEventListener("click", async e => {
       case "bankignore": { const q = Inbox.queue.find(x => x.id === v); ignoreQueued(v, !!q?.internal); toast(q?.internal ? "Umbuchung ignoriert, künftig automatisch" : "Ignoriert"); break; }
       case "bankedit": { const q = Inbox.queue.find(x => x.id === v); if (!q) break; const c = q.amount > 0 ? catByName("Einnahmen") : DB.categories.find(c => !["Einnahmen", "Depot", "Investieren"].includes(c.name)); const tx = bookQueued(v, (c || DB.categories[0]).id, false); if (tx) txDialog(tx); break; }
       case "inboxreceipt": openInboxReceipt(v); break;
-      case "receiptdone": { const r = Inbox.receipts.find(x => x.id === v); discard(v, "receipt_done", r ? { title: r.subject || r.file, from: r.from, date: r.date, gm_id: r.gm_id } : {}); closeDialog(); break; }
+      case "receiptdone": { const r = Inbox.receipts.find(x => x.id === v); ackSiblings(r); discard(v, "receipt_done", r ? { title: r.subject || r.file, from: r.from, date: r.date, gm_id: r.gm_id } : {}); closeDialog(); break; }
       case "maildone": { const w = waitingMail().find(x => x.id === v); discard(v, "mail_done", w ? { title: w.title, from: w.kind, date: w.date, amount: w.amount } : {}); break; }
       case "restore": restoreAck(v); toast("Wiederhergestellt"); break;
       case "inboxhelp": inboxHelp(); break;
