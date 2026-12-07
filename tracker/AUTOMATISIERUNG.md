@@ -28,6 +28,7 @@ Der Tracker übernimmt alles auf der Seite **„Neue Umsätze“**.
 1. **Gmail**: nur ein App-Passwort unter myaccount.google.com/apppasswords erzeugen und mit `einrichten.cmd` ablegen. Belege, die nicht von selbst gefunden werden (z. B. Kaufland, dm-App), an sich selbst schicken mit „Beleg“ im Betreff oder mit dem Label `TMB/Belege` versehen.
 2. `tracker/collector/config.toml` prüfen (Produkt-ID, Konten, Gmail-Adresse; optional `login` = ING-Benutzername).
 3. **`einrichten.cmd`** starten: ING-Passwort und Gmail-App-Passwort im Windows-Speicher ablegen, erster Abruf mit Freigabe in der ING-App.
+   - Blockiert Windows (Smart App Control) den Doppelklick, weil die Datei „aus dem Internet“ stammt: Rechtsklick auf die `.cmd`-Datei → Eigenschaften → „Zulassen“ → OK. Am besten schon die ZIP vor dem Entpacken so freigeben, dann gilt das für alle Dateien. Mit `git clone` passiert das nicht. Auch Google Drive für Desktop kann aus der Cloud nachgeladene Dateien so markieren.
 4. Tracker öffnen → „Neue Umsätze“ → **Übernahme-Datum** wählen (Vorschlag: Tag nach der letzten eigenen Buchung; überlappende Handeinträge werden verknüpft).
 5. **`aufgabe_anlegen.cmd`** starten: täglicher Abruf um 7:00 und bei der Anmeldung, ohne Fenster.
 

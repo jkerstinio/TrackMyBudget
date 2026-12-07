@@ -792,7 +792,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.07-7";
+const APP_VERSION = "2026.12.07-8";
 const Update = {
   latest: null,
   async check() {
@@ -2104,7 +2104,7 @@ function collectorGuide() {
     <p class="sub" style="line-height:1.6;margin-top:4px">Der Tracker läuft im Browser und kann die Bank nicht selbst abfragen. Das übernimmt der <b>Sammler</b>, ein kleines Programm auf deinem Windows-PC. Er holt einmal täglich deine Umsätze per <b>FinTS</b> (die offizielle Schnittstelle der Banken) und auf Wunsch Belege aus Gmail. Der Tracker übernimmt sie dann unter „Neue Umsätze“. Ohne Sammler funktioniert alles andere genauso, Buchungen trägst du dann von Hand ein.</p>
     <div class="warnbox" style="margin:10px 0"><div>Gebaut und getestet für die <b>ING</b>. Andere Banken mit FinTS können über <code>blz</code> und <code>url</code> in der Konfiguration funktionieren, sind aber nicht erprobt.</div></div>
     ${step(1, "Python installieren", `Python 3.11 oder neuer von ${a("https://www.python.org/downloads/", "python.org")}. Bei der Installation <b>„Add python.exe to PATH“</b> anhaken.`)}
-    ${step(2, "Sammler herunterladen", `${a("https://github.com/jkerstinio/TrackMyBudget/archive/refs/heads/main.zip", "Projekt als ZIP laden")} und an einen festen Ort entpacken (nicht im Download-Ordner lassen). Der Sammler liegt in <code>tracker/collector</code>.`)}
+    ${step(2, "Sammler herunterladen", `${a("https://github.com/jkerstinio/TrackMyBudget/archive/refs/heads/main.zip", "Projekt als ZIP laden")} und an einen festen Ort entpacken (nicht im Download-Ordner lassen). Der Sammler liegt in <code>tracker/collector</code>.<br><b>Wichtig vor dem Entpacken:</b> Rechtsklick auf die ZIP → Eigenschaften → Haken bei „Zulassen“ → OK. Sonst markiert Windows alle Dateien als „aus dem Internet“, und Smart App Control blockiert den Doppelklick auf die <code>.cmd</code>-Dateien. Ist es schon passiert: dasselbe bei jeder <code>.cmd</code>-Datei machen.`)}
     ${step(3, "Eigene FinTS-Nummer beantragen", `Jede Software, die per FinTS mit Banken spricht, braucht eine Produkt-Registrierungsnummer. Sie ist kostenlos: ${a("https://www.hbci-zka.de/register/prod_register.htm", "Registrierung bei der Deutschen Kreditwirtschaft")}. Die 25-stellige Nummer kommt per Mail, meist nach einigen Tagen bis Wochen. Sie gilt nur für dich: nicht weitergeben und nirgends veröffentlichen.`)}
     ${step(4, "Konfiguration anlegen", `In <code>tracker/collector</code> die Datei <code>config.example.toml</code> kopieren und die Kopie <code>config.toml</code> nennen. Darin eintragen:
       <ul style="margin:6px 0 0 18px;padding:0"><li><code>product_id</code>: deine Nummer aus Schritt 3</li><li><code>login</code>: dein Benutzername aus dem Online-Banking (oder leer lassen, dann fragt Schritt 5)</li>
