@@ -792,7 +792,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.07-4";
+const APP_VERSION = "2026.12.07-5";
 const Update = {
   latest: null,
   async check() {
@@ -1867,7 +1867,9 @@ function processInbox() {
 function splitDialog(t) {
   if (!t) return;
   const target = bankAmt(t), kids = DB.transactions.filter(x => x.split_of === t.id);
-  const rows = [t, ...kids].map(x => ({ cat: x.category_id, amt: fmtNum(Math.abs(x.amount)), inc: x.amount > 0, desc: x === t && !kids.length ? "" : baseDesc(x.description) }));
+  // Pfand-Position: immer Kategorie Getränke und Tag "Pfand", egal ob bezahlt (−) oder zurückgegeben (+)
+  const isPfand = s => /pfand|leergut/i.test(s || ""), pfandCat = (catByName("Getränke") || cat(t.category_id)).id;
+  const rows = [t, ...kids].map(x => ({ cat: x.category_id, amt: fmtNum(Math.abs(x.amount)), inc: x.amount > 0, desc: x === t && !kids.length ? "" : baseDesc(x.description), pfand: x !== t && (isPfand(baseDesc(x.description)) || x.tag_ids.some(i => tagName(i) === "Pfand")) }));
   rows[0].auto = !kids.length;
   if (!kids.length) { rows[0].amt = fmtNum(Math.abs(target)); rows[0].inc = target > 0; }
   // Amazon: Artikel aus der Bestellmail als Positionen vorschlagen (erste Position fängt Versand/Rabatt als Rest auf)
@@ -1878,9 +1880,9 @@ function splitDialog(t) {
   }
   const einn = catByName("Einnahmen");
   openDialog(`<form class="dlg" id="spf"><h2>Buchung aufteilen</h2><p class="sub" style="margin:2px 0 0"><b>${esc(baseDesc(t.description))}</b> · ${dFmt(t.date)} · ${esc(acc(t.account_id)?.name)} · laut Bank <b>${seur(target)}</b></p>
-    <p class="sub" style="margin:0">Weitere Positionen eintragen, die erste rechnet sich automatisch als Rest. „+“ steht für Einnahmen, z. B. zurückgegebenes Pfand. Rechnen geht auch (12,50+3).</p>
+    <p class="sub" style="margin:0">Weitere Positionen eintragen, die erste rechnet sich automatisch als Rest. „+“ steht für Einnahmen. Pfand kommt immer zu Getränke mit dem Tag #Pfand (− bezahlt, + zurückgegeben). Rechnen geht auch (12,50+3).</p>
     <div class="ritems" id="sprows"></div>
-    <p style="display:flex;gap:8px"><button type="button" class="btn sm" id="spadd">${ic("plus", 14, 2.2)}Position hinzufügen</button><button type="button" class="btn sm ghost" id="sppfand">${ic("plus", 14, 2.2)}Pfand-Rückgabe (Einnahme)</button></p>
+    <p style="display:flex;gap:8px"><button type="button" class="btn sm" id="spadd">${ic("plus", 14, 2.2)}Position hinzufügen</button><button type="button" class="btn sm ghost" id="sppfand">${ic("plus", 14, 2.2)}Pfand</button></p>
     <div class="rsum" id="spsum"></div>
     <div class="actions"><button type="button" class="btn" data-act="closedlg">Abbrechen</button><button class="btn primary" id="spsave">Speichern</button></div></form>`, true, d => {
     const val = r => { const v = parseAmount(r.amt); return v == null ? 0 : r2(Math.abs(v) * (r.inc ? 1 : -1)); };
@@ -1899,20 +1901,24 @@ function splitDialog(t) {
         <input data-k="amt" value="${esc(r.amt)}" inputmode="decimal" style="text-align:right" title="${i === 0 && r.auto ? "Rest, rechnet sich automatisch" : ""}" placeholder="0,00"><button type="button" class="btn ghost sm" data-k="del" ${rows.length < 2 ? "disabled" : ""} title="Position entfernen">${ic("x", 14)}</button></div>`).join("");
       stats();
     };
-    const add = (inc, desc) => {
+    const add = (inc, desc, pfand) => {
       const rs = rest(), fill = !rows[0].auto && Math.abs(rs) >= 0.005;
-      rows.push({ cat: inc && einn ? einn.id : rows[0].cat, amt: fill ? fmtNum(Math.abs(rs)) : "", inc: fill ? rs > 0 : !!inc, desc: desc || "" });
+      rows.push({ cat: pfand ? pfandCat : inc && einn ? einn.id : rows[0].cat, amt: fill ? fmtNum(Math.abs(rs)) : "", inc: fill ? rs > 0 : !!inc, desc: desc || "", pfand: !!pfand });
       draw(); const ins = d.querySelectorAll("#sprows [data-k=amt]"); ins[ins.length - 1]?.focus(); ins[ins.length - 1]?.select();
     };
     $("#spadd", d).onclick = () => add(false);
-    $("#sppfand", d).onclick = () => add(true, "Pfand");
-    $("#sprows", d).oninput = e => { const row = e.target.closest(".ri"); if (!row) return; const r = rows[Number(row.dataset.i)], k = e.target.dataset.k; if (k === "amt" || k === "desc") { r[k] = e.target.value; if (k === "amt" && r === rows[0]) r.auto = false; if (k === "amt") autoFill(); stats(); } };
+    $("#sppfand", d).onclick = () => add(true, "Pfand", true);
+    $("#sprows", d).oninput = e => { const row = e.target.closest(".ri"); if (!row) return; const r = rows[Number(row.dataset.i)], k = e.target.dataset.k; if (k === "amt" || k === "desc") { r[k] = e.target.value; if (k === "desc" && r !== rows[0] && isPfand(r.desc) && !r.pfand) { r.pfand = true; r.cat = pfandCat; row.querySelector("[data-k=cat]").value = String(pfandCat); } if (k === "amt" && r === rows[0]) r.auto = false; if (k === "amt") autoFill(); stats(); } };
     $("#sprows", d).onchange = e => { const row = e.target.closest(".ri"); if (row && e.target.dataset.k === "cat") rows[Number(row.dataset.i)].cat = Number(e.target.value); };
     $("#sprows", d).onclick = e => {
       const b = e.target.closest("button[data-k]"); if (!b) return; const i = Number(b.closest(".ri").dataset.i), r = rows[i];
       if (b.dataset.k === "del") { rows.splice(i, 1); if (i === 0) rows[0].auto = false; autoFill(); draw(); return; }
       if (i === 0) r.auto = false;
-      r.inc = b.dataset.k === "inc"; if (r.inc && einn && i > 0 && r.cat !== einn.id) { r.cat = einn.id; if (!r.desc) r.desc = "Pfand"; } autoFill(); draw();
+      r.inc = b.dataset.k === "inc";
+      if (r.pfand) r.cat = pfandCat;
+      else if (r.inc && i > 0 && !r.desc) { r.desc = "Pfand"; r.pfand = true; r.cat = pfandCat; }
+      else if (r.inc && einn && i > 0 && r.cat !== einn.id) r.cat = einn.id;
+      autoFill(); draw();
     };
     draw();
     $("#spf", d).onsubmit = ev => {
@@ -1921,9 +1927,10 @@ function splitDialog(t) {
       const [m, ...more] = rows, tg = t.tag_ids.map(tagName).filter(Boolean);
       Object.assign(t, { category_id: m.cat, amount: val(m), description: withTags(m.desc.trim() || baseDesc(t.description), tg), reviewed: true });
       if (more.length || Math.abs(val(m) - target) > 0.004) t.split = true; else delete t.split;
-      for (const r of more) { const c = { id: nextTxId(), date: t.date, description: r.desc.trim() || cat(r.cat)?.name || "Teilbuchung", amount: val(r), note: null, category_id: r.cat, account_id: t.account_id, recurring_id: null, tag_ids: [...t.tag_ids], split_of: t.id }; c.description = withTags(c.description, c.tag_ids.map(tagName).filter(Boolean)); if (t.status) c.status = t.status; DB.transactions.push(c); }
+      const pfandTag = rows.some(r => r.pfand) ? resolveTags(["Pfand"])[0] : null;
+      for (const r of more) { const c = { id: nextTxId(), date: t.date, description: r.desc.trim() || cat(r.cat)?.name || "Teilbuchung", amount: val(r), note: null, category_id: r.cat, account_id: t.account_id, recurring_id: null, tag_ids: [...new Set([...t.tag_ids, ...(r.pfand && pfandTag ? [pfandTag.id] : [])])], split_of: t.id }; c.description = withTags(c.description, c.tag_ids.map(tagName).filter(Boolean)); if (t.status) c.status = t.status; DB.transactions.push(c); }
       DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
-      closeDialog(); Store.touch("transactions"); toast(more.length ? `In ${rows.length} Buchungen aufgeteilt` : "Gespeichert");
+      closeDialog(); Store.touch("transactions", "tags"); toast(more.length ? `In ${rows.length} Buchungen aufgeteilt` : "Gespeichert");
     };
   });
 }
