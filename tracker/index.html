@@ -1795,7 +1795,7 @@ function processInbox() {
   const since = bankSince(); if (!since) return;
   let changed = false;
   const items = (d.items || []).filter(it => accByName(it.account) && it.date >= since && !ackHas(it.id, "ignored"))
-    .sort((a, b) => a.date.localeCompare(b.date) || (a.status === "booked" ? -1 : 1));
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.status === b.status ? 0 : a.status === "booked" ? -1 : 1) || String(a.id).localeCompare(String(b.id)));
   const ids = new Set((d.items || []).map(i => i.id)), byExt = new Map(DB.transactions.filter(t => t.ext_id).map(t => [t.ext_id, t]));
   for (const it of items) {
     const accId = accByName(it.account).id;
@@ -1841,7 +1841,8 @@ function processInbox() {
   }
   // vorgemerkt, aber die Bank kennt den Umsatz nicht mehr und es kam keine Buchung
   if (d.bank_at && d.status !== "error") Inbox.orphans = DB.transactions.filter(t => t.status === "pending" && t.ext_id && !ids.has(t.ext_id) && dayDiff(t.date, d.bank_at.slice(0, 10)) > 3);
-  Inbox.queue.sort((a, b) => b.date.localeCompare(a.date));
+  // feste Reihenfolge (neueste zuerst, dann Konto, dann Kennung): Buchen eines Eintrags verschiebt die übrigen nicht
+  Inbox.queue.sort((a, b) => b.date.localeCompare(a.date) || a.account.localeCompare(b.account) || String(a.id).localeCompare(String(b.id)));
   if (changed) Store.touch("transactions", "bank_ack", "recurring");
 }
 
@@ -2104,7 +2105,7 @@ PAGES.inbox = function () {
       ${many ? "" : `<button class="btn" data-act="banksplit" data-v="${esc(v.id)}" title="Auf mehrere Kategorien verteilen">${ic("split", 15)}Aufteilen</button>`}<button class="btn" data-act="bankedit" data-v="${esc(v.id)}" title="Beschreibung, Datum, Tags ändern und dann buchen">${ic("edit", 15)}Bearbeiten</button><button class="btn" data-act="bankignore" data-v="${esc(v.id)}" title="Nicht übernehmen. Gilt nur für diese eine Buchung.">${ic("x", 15)}${v.internal ? "Umbuchung ignorieren" : "Ignorieren"}</button></div></div>`; };
   const stepsAt = body.length;
   if (Inbox.queue.length) {
-    const groups = multi ? [...new Set(Inbox.queue.map(v => v.account))].map(a => [a, Inbox.queue.filter(v => v.account === a)]) : [[null, Inbox.queue]];
+    const groups = multi ? DB.accounts.map(a => a.name).filter(a => Inbox.queue.some(v => v.account === a)).map(a => [a, Inbox.queue.filter(v => v.account === a)]) : [[null, Inbox.queue]];
     body += `<div class="panel">${stepH(++n, "Umsätze zuordnen", "Optional Tags setzen (z. B. #Urlaub, #Weihnachten), dann Kategorie wählen: das bucht den Umsatz. Bei bekannter Gegenseite reicht ein Klick auf den Vorschlag.", Inbox.queue.length)}
       ${groups.map(([a, vs]) => (a ? `<div class="grp">${accPill(a)} <span class="faint">· ${vs.length} offen · ${seur(r2(sum(vs.map(v => v.amount))))}</span></div>` : "") + vs.map(qRow).join("")).join("")}</div>`;
   }
