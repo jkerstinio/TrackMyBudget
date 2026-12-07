@@ -792,7 +792,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.07-5";
+const APP_VERSION = "2026.12.07-6";
 const Update = {
   latest: null,
   async check() {
@@ -1703,7 +1703,13 @@ function bookBundle(it, accId) {
   const near = r => r.next_due_date && dayDiff(r.next_due_date, it.date) >= -10 && dayDiff(r.next_due_date, it.date) <= 6;
   const pre = r => DB.transactions.filter(x => x.recurring_id === r.id && !x.ext_id && !x.split_of && !x.split && nearDate(x.date, it.date, 10)).sort((a, b) => Math.abs(dayDiff(a.date, it.date)) - Math.abs(dayDiff(b.date, it.date)))[0];
   for (const R of DB.recurring.filter(r => r.account_id === accId && !r.offset_of)) {
-    const parts = DB.recurring.filter(x => x.offset_of === R.id); if (!parts.length) continue;
+    let parts = DB.recurring.filter(x => x.offset_of === R.id), learned = false;
+    // nicht eingestellt: selbst erkennen, wenn der Eingang genau Haupt-Reihe + eine fällige/vorgebuchte Gegen-Reihe ergibt (wird dann gemerkt)
+    if (!parts.length) {
+      const P = DB.recurring.find(x => x !== R && x.account_id === accId && !x.offset_of && !DB.recurring.some(y => y.offset_of === x.id) && Math.sign(x.amount) !== Math.sign(R.amount) && Math.abs(x.amount) < Math.abs(R.amount) && Math.abs(R.amount + x.amount - it.amount) < 0.015 && (pre(x) || near(x)));
+      if (P) { parts = [P]; learned = true; }
+    }
+    if (!parts.length) continue;
     const expect = R.amount + sum(parts.map(x => x.amount));
     if (Math.sign(expect) !== Math.sign(it.amount) || Math.abs(expect - it.amount) > Math.max(0.01, Math.abs(expect) * .01)) continue;
     let main = pre(R); if (!main && !near(R)) continue;
@@ -1721,6 +1727,7 @@ function bookBundle(it, accId) {
       rest -= c.amount;
     }
     main.amount = r2(rest); main.split = true; main.bundle = true; main.booked_at = now;
+    if (learned) for (const P of parts) P.offset_of = R.id;
     DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
     return main;
   }
