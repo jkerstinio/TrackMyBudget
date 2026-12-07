@@ -339,7 +339,7 @@ const Store = {
     await Drive.open();
     const texts = await Promise.all(FILES.map(f => Drive.read(f + ".json")));
     FILES.forEach((f, i) => DB[f] = texts[i] ? JSON.parse(texts[i]) : []);
-    this.mode = "drive"; this.versions = Object.fromEntries(FILES.map(f => [f, Drive.files[f + ".json"]?.version])); this.afterLoad();
+    this.mode = "drive"; this.versions = Object.fromEntries(FILES.map(f => [f, Drive.sig(Drive.files[f + ".json"])])); this.afterLoad();
   },
   // Mit Google Drive verbinden. upload = aktuelle Daten (Ordner/Browser) nach Drive übernehmen
   async connectDrive(upload) {
@@ -367,17 +367,28 @@ const Store = {
   touch(...names) { names.forEach(n => this.dirty.add(n)); clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 250); render(); },
   serialize(arr) { return "[\n" + arr.map(x => JSON.stringify(x)).join(",\n") + "\n]\n"; },
   async write(dir, name, text) { const fh = await dir.getFileHandle(name, { create: true }); const w = await fh.createWritable(); await w.write(text); await w.close(); },
+  // nie zwei Speichervorgänge gleichzeitig: sonst überholen sich die Antworten und die gemerkte Version stimmt nicht mehr
   async flush() {
+    if (this.flushing) { this.again = true; return; }
+    this.flushing = true;
+    try { await this.flushNow(); } finally {
+      this.flushing = false;
+      if (this.again) { this.again = false; if (this.dirty.size) await this.flush(); }
+    }
+  },
+  async flushNow() {
     const names = [...this.dirty]; this.dirty.clear();
+    if (!names.length) return;
     try {
       if (this.mode === "dir") { await this.dailyBackup(); for (const n of names) await this.write(this.dir, n + ".json", this.serialize(DB[n])); }
       else if (this.mode === "drive") {
         if (this.backedUp !== todayStr()) { await Drive.backup(todayStr()); this.backedUp = todayStr(); }
         // anderes Gerät hat inzwischen gespeichert? Dann nicht überschreiben
         await Drive.refresh();
-        const clash = names.filter(n => Drive.files[n + ".json"] && this.versions[n] && Drive.files[n + ".json"].version !== this.versions[n]);
+        // verglichen wird der Inhalt (MD5), nicht die Versionsnummer: die zählt Drive auch ohne Inhaltsänderung hoch
+        const clash = names.filter(n => Drive.files[n + ".json"] && this.versions[n] && Drive.sig(Drive.files[n + ".json"]) !== this.versions[n]);
         if (clash.length) throw Object.assign(new Error("Daten wurden auf einem anderen Gerät geändert"), { clash: true });
-        for (const n of names) this.versions[n] = (await Drive.write(n + ".json", this.serialize(DB[n]))).version;
+        for (const n of names) this.versions[n] = Drive.sig(await Drive.write(n + ".json", this.serialize(DB[n])));
       }
       else if (this.mode === "local") localStorage.setItem("tmb-db", JSON.stringify(DB));
       this.error = null; this.errKind = null; this.lastSaved = new Date();
@@ -428,7 +439,7 @@ const Drive = {
   async list(q) {
     const out = []; let pt = "";
     do {
-      const r = await (await this.api("files?" + new URLSearchParams({ q: q + " and trashed=false", fields: "nextPageToken,files(id,name,mimeType,modifiedTime,version)", pageSize: 1000, ...(pt ? { pageToken: pt } : {}) }))).json();
+      const r = await (await this.api("files?" + new URLSearchParams({ q: q + " and trashed=false", fields: "nextPageToken,files(id,name,mimeType,modifiedTime,version,md5Checksum)", pageSize: 1000, ...(pt ? { pageToken: pt } : {}) }))).json();
       out.push(...r.files); pt = r.nextPageToken;
     } while (pt);
     return out;
@@ -446,18 +457,20 @@ const Drive = {
     try { localStorage.setItem("tmb-droot", this.root); } catch { }
     await this.refresh();
   },
-  async refresh() { this.at = Date.now(); this.files = {}; for (const f of await this.list(`'${this.root}' in parents`)) if (f.mimeType.endsWith("folder")) this.sub[f.name] = f.id; else this.files[f.name] = f; },
+  // erst komplett laden, dann tauschen: eine zwischendurch leere Liste ließe write() eine zweite Datei anlegen
+  async refresh() { this.at = Date.now(); const files = {}; for (const f of await this.list(`'${this.root}' in parents`)) if (f.mimeType.endsWith("folder")) this.sub[f.name] = f.id; else files[f.name] = f; this.files = files; },
+  sig: f => f ? f.md5Checksum || String(f.version) : null,
   async folder(name) { return this.sub[name] ||= await this.mkdir(name, this.root); },
   async read(name) { const f = this.files[name]; return f ? (await this.api(`files/${f.id}?alt=media`)).text() : null; },
   async write(name, body, mime = "application/json", parent) {
     const f = parent ? null : this.files[name];
     let r;
-    if (f) r = await this.api(`https://www.googleapis.com/upload/drive/v3/files/${f.id}?uploadType=media&fields=id,name,modifiedTime,version`, { method: "PATCH", headers: { "Content-Type": mime }, body });
+    if (f) r = await this.api(`https://www.googleapis.com/upload/drive/v3/files/${f.id}?uploadType=media&fields=id,name,modifiedTime,version,md5Checksum`, { method: "PATCH", headers: { "Content-Type": mime }, body });
     else {
       const fd = new FormData();
       fd.append("metadata", new Blob([JSON.stringify({ name, parents: [parent || this.root] })], { type: "application/json" }));
       fd.append("file", new Blob([body], { type: mime }));
-      r = await this.api("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,version", { method: "POST", body: fd });
+      r = await this.api("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,version,md5Checksum", { method: "POST", body: fd });
     }
     const m = await r.json(); if (!parent) this.files[name] = m; return m;
   },
@@ -2249,7 +2262,9 @@ document.addEventListener("drop", e => { if (!hasFiles(e)) return; e.preventDefa
 
 /* ============================ Start ============================ */
 Store.init().then(() => { render(); return loadInbox(); }).catch(e => { console.error(e); render(); });
-window.addEventListener("focus", () => loadInbox()); setInterval(() => { if (!document.hidden) loadInbox(); }, 120000);
+window.addEventListener("focus", () => loadInbox());
+// ungespeicherte Änderungen: Browser fragt vor dem Schließen oder Neuladen nach
+window.addEventListener("beforeunload", e => { if (Store.dirty.size || Store.flushing) { e.preventDefault(); e.returnValue = ""; } }); setInterval(() => { if (!document.hidden) loadInbox(); }, 120000);
 </script>
 </body>
 </html>
