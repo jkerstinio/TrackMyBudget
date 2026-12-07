@@ -16,7 +16,7 @@ Der Tracker übernimmt alles auf der Seite **„Neue Umsätze“**.
 | 6 | sonst | „Neue Umsätze“: Kategorie antippen, wird für die Gegenseite gemerkt |
 
 - **PayPal:** Abbuchung „PayPal“ + PayPal-Mail mit gleichem Betrag (±5 Tage) → Händler aus der Mail.
-- **Umbuchungen** zwischen eigenen Konten sind markiert. „Umbuchung ignorieren“ merkt sich das für diese IBAN.
+- **Umbuchungen** zwischen eigenen Konten sind markiert. „Umbuchung ignorieren“ blendet nur diese eine Buchung aus (es wird keine Regel gelernt).
 - **Kassenbon:** „Zuordnen“ sucht die Bankbuchung mit gleichem Betrag (±4 Tage) und teilt sie nach Kategorien auf (Pfand getrennt). Die Bankbuchung bleibt verknüpft.
 - **Vorgemerkt, nie gebucht:** eigene Liste zum Löschen oder Behalten.
 - **Depot:** neuer Depotwert von der ING mit einem Klick übernehmen (Rendite wird gebucht).
