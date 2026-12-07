@@ -1125,6 +1125,8 @@ function recDialog(r) {
     ${isNew ? `<div class="field"><label>Anzahl Raten (leer = unbefristet)</label><input name="occ" inputmode="numeric" placeholder="z. B. 36"></div>` : "<div></div>"}</div>
     <div class="field"><span>Kategorie</span><div class="chipsel" id="catSel"></div></div><div class="field"><span>Konto</span><div class="chipsel" id="accSel"></div></div>
     <div class="field"><span>Tags</span><div id="tagBox"></div></div><datalist id="alltags">${DB.tags.map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>
+    <div class="field"><label>Verrechnung</label><select name="offset"><option value="">Eigene Abbuchung bzw. eigener Eingang</option>${DB.recurring.filter(x => x !== r && !x.offset_of).map(x => `<option value="${x.id}"${r?.offset_of === x.id ? " selected" : ""}>Wird verrechnet mit: ${esc(x.description)} (${seur(x.amount)})</option>`).join("")}</select>
+      <div class="sub" style="margin-top:4px">Zum Beispiel ein Jobrad, das vom Gehalt abgezogen wird: Die Bank überweist dann Gehalt minus Rate in einer Summe. Der Tracker teilt diesen Eingang automatisch in beide Buchungen auf.</div></div>
     <div class="actions"><button type="button" class="btn" data-act="closedlg">Abbrechen</button><button class="btn primary">Speichern</button></div></form>`, false, d => {
     const drawSel = () => {
       [...$("#tType", d).children].forEach(b => b.classList.toggle("on", b.dataset.t === st.type));
@@ -1140,7 +1142,7 @@ function recDialog(r) {
       ev.preventDefault(); const f = new FormData(ev.target), a = parseAmount(f.get("amount")); if (a == null) return;
       const rest = $("#tagBox input", d)?.value.trim(); if (rest) st.tags.push(rest.replace(/^#/, ""));
       const tg = resolveTags([...new Set(st.tags)]), amount = r2(Math.abs(a) * (st.type === "exp" ? -1 : 1)), freq = f.get("frequency"), start = f.get("start"), occ = parseInt(f.get("occ")) || 0;
-      const base = { description: f.get("description").trim(), amount, category_id: st.cat, account_id: st.acc, frequency: freq, tag_ids: tg.map(x => x.id) };
+      const base = { description: f.get("description").trim(), amount, category_id: st.cat, account_id: st.acc, frequency: freq, tag_ids: tg.map(x => x.id), offset_of: Number(f.get("offset")) || null };
       if (isNew) {
         const rec = { id: nextId(DB.recurring), ...base, start_date: start, occurrences: occ || null, end_date: null, next_due_date: null, amount_updated_at: occ ? null : start };
         if (occ) { // befristet: alle Buchungen sofort anlegen
@@ -1677,6 +1679,35 @@ function createFromBank(v, spec, auto) {
   DB.transactions.push(t); DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
   return t;
 }
+// Verrechnete Wiederkehrende (z. B. Jobrad vom Gehalt abgezogen): die Bank zahlt Hauptbetrag + Abzüge als eine Summe.
+// Passt der Eingang dazu, wird er aufgeteilt: Hauptbuchung (vorgebucht oder neu) + je Abzug eine Teilbuchung.
+function bookBundle(it, accId) {
+  const near = r => r.next_due_date && dayDiff(r.next_due_date, it.date) >= -10 && dayDiff(r.next_due_date, it.date) <= 6;
+  const pre = r => DB.transactions.filter(x => x.recurring_id === r.id && !x.ext_id && !x.split_of && !x.split && nearDate(x.date, it.date, 10)).sort((a, b) => Math.abs(dayDiff(a.date, it.date)) - Math.abs(dayDiff(b.date, it.date)))[0];
+  for (const R of DB.recurring.filter(r => r.account_id === accId && !r.offset_of)) {
+    const parts = DB.recurring.filter(x => x.offset_of === R.id); if (!parts.length) continue;
+    const expect = R.amount + sum(parts.map(x => x.amount));
+    if (Math.sign(expect) !== Math.sign(it.amount) || Math.abs(expect - it.amount) > Math.max(0.01, Math.abs(expect) * .01)) continue;
+    let main = pre(R); if (!main && !near(R)) continue;
+    const now = new Date().toISOString();
+    if (main) { linkBank(main, it); main.via = "link"; }
+    else { main = createFromBank(it, { category_id: R.category_id, description: R.description, tag_ids: R.tag_ids, recurring_id: R.id }, "recurring"); R.next_due_date = advance(R.next_due_date, R.frequency, 1); }
+    let rest = it.amount;
+    for (const P of parts) {
+      let c = pre(P);
+      if (!c) {
+        c = { id: nextTxId(), date: main.date, description: withTags(P.description, (P.tag_ids || []).map(tagName).filter(Boolean)), amount: P.amount, note: null, category_id: P.category_id, account_id: accId, recurring_id: P.id, tag_ids: [...(P.tag_ids || [])] };
+        DB.transactions.push(c); if (near(P)) P.next_due_date = advance(P.next_due_date, P.frequency, 1);
+      }
+      c.split_of = main.id; c.date = main.date; if (main.status) c.status = main.status; else delete c.status;
+      rest -= c.amount;
+    }
+    main.amount = r2(rest); main.split = true; main.bundle = true; main.booked_at = now;
+    DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
+    return main;
+  }
+  return null;
+}
 function linkBank(t, v) {
   t.ext_id = v.id; t.bank = { amount: v.amount, merchant: v.merchant, key: v.key, purpose: v.purpose };
   if (v.status === "pending") t.status = "pending"; else delete t.status;
@@ -1767,7 +1798,7 @@ function processInbox() {
   for (const it of items) {
     const accId = accByName(it.account).id;
     let t = byExt.get(it.id);
-    if (t) { if (Math.abs(bankAmt(t) - it.amount) > 0.004) { if (!t.split) t.amount = it.amount; t.bank.amount = it.amount; changed = true; } continue; }
+    if (t) { if (Math.abs(bankAmt(t) - it.amount) > 0.004) { if (!t.split) t.amount = it.amount; else if (t.bundle) t.amount = r2(t.amount + it.amount - bankAmt(t)); t.bank.amount = it.amount; changed = true; } continue; }
     const cands = DB.transactions.filter(x => x.status === "pending" && x.account_id === accId && x.ext_id && nearDate(x.date, it.date, 4));
     // weiterhin vorgemerkt, aber mit neuer Kennung (die ING verschiebt z. B. das voraussichtliche Buchungsdatum): wieder verknüpfen
     if (it.status === "pending") {
@@ -1789,6 +1820,9 @@ function processInbox() {
       if (!it.internal && !GENERIC_KEYS.has(it.key) && !DB.bank_rules.some(x => x.key === it.key)) { upsertRule(it.key, { category_id: t.category_id, description: baseDesc(t.description), tag_ids: [...t.tag_ids], ignore: false }); Store.dirty.add("bank_rules"); }
       continue;
     }
+    // Wiederkehrend mit Verrechnung (Gehalt minus Jobrad o. Ä.)
+    const bt = bookBundle(it, accId);
+    if (bt) { byExt.set(it.id, bt); changed = true; continue; }
     // Wiederkehrend
     const r = DB.recurring.find(r => r.account_id === accId && r.next_due_date && Math.abs(r.amount - it.amount) <= Math.max(0.01, Math.abs(r.amount) * .01) && dayDiff(r.next_due_date, it.date) >= -10 && dayDiff(r.next_due_date, it.date) <= 6);
     if (r) {

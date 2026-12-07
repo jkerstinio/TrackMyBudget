@@ -15,6 +15,7 @@ Der Tracker übernimmt alles auf der Seite **„Neue Umsätze“**.
 | 5 | bekannte Gegenseite (gelernte Regel) | „Neue Umsätze“ mit Ein-Klick-Vorschlag „Als … buchen“ (nicht automatisch: ein Händler wie Lidl kann verschiedene Kategorien haben) |
 | 6 | sonst | „Neue Umsätze“: Kategorie wählen, wird als Vorschlag für die Gegenseite gemerkt |
 
+- **Verrechnung:** Eine Wiederkehrend-Reihe kann „verrechnet mit“ einer anderen sein (z. B. Jobrad mit dem Gehalt). Kommt ein Eingang über Hauptbetrag + Abzüge (±1 %), wird er automatisch aufgeteilt: Hauptbuchung (vorgebuchte wird verknüpft) plus je Abzug eine Teilbuchung mit Kategorie und Tags der Reihe.
 - **PayPal:** Abbuchung „PayPal“ + PayPal-Mail mit gleichem Betrag (±5 Tage) → Händler aus der Mail.
 - **Umbuchungen** zwischen eigenen Konten sind markiert. „Umbuchung ignorieren“ blendet nur diese eine Buchung aus (es wird keine Regel gelernt).
 - **Kassenbon:** „Zuordnen“ sucht die Bankbuchung mit gleichem Betrag (±4 Tage) und teilt sie nach Kategorien auf (Pfand getrennt). Die Bankbuchung bleibt verknüpft.
