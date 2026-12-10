@@ -804,7 +804,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.10-1";
+const APP_VERSION = "2026.12.10-2";
 const Update = {
   latest: null,
   async check() {
@@ -2015,7 +2015,7 @@ function waitingMail() {
     const items = open.flat();
     out.push({ id: o.id, date: o.date, kind: "Amazon", title: "Amazon-Bestellung " + o.order, amount: open.length === o.shipments.length ? -Math.abs(o.total) : -itemsSum(items), text: items.map(i => shortItem(i.name)).join(" · ") });
   }
-  for (const p of (m.paypal || []).filter(p => fresh(p) && p.amount < 0)) if (!hit(p.amount, p.date)) out.push({ id: p.id, date: p.date, kind: "PayPal", title: p.merchant, amount: p.amount, text: "PayPal-Zahlung" });
+  for (const p of (m.paypal || []).filter(p => fresh(p) && (p.amount < 0 || p.refund))) if (!hit(p.amount, p.date)) out.push({ id: p.id, date: p.date, kind: "PayPal", title: p.merchant, amount: p.amount, text: p.refund ? "Rückzahlung, Gutschrift angekündigt für " + dFmt(p.date) : "PayPal-Zahlung" });
   const seen = new Set();
   for (const x of (m.mails || []).filter(x => fresh(x) && x.total_sure && x.total > 0)) {
     const k = Math.round(x.total * 100); if (seen.has(k) || out.some(o => sameAmt(o.amount, x.total))) continue; seen.add(k);
@@ -2422,7 +2422,7 @@ PAGES.inbox = function () {
   if (d && since && !n) body += `<div class="panel done-p">${ic("check", 18)}<div><b>Alles erledigt.</b><div class="sub" style="margin:2px 0 0">Neue Umsätze kommen mit dem nächsten Abruf (täglich 7:00 und nach dem Anmelden).</div></div></div>`;
   const wait = d ? waitingMail() : [];
   if (wait.length) body += `<div class="panel quiet"><h2>Kommt noch von der ING <span class="faint">(${wait.length})</span></h2><p class="sub">Nichts zu tun: Bestellungen und Zahlungen aus deinen Mails. Sobald die Bank bucht, hängen die Angaben an der Buchung und der Eintrag verschwindet hier.</p>
-    ${wait.map(w => `<div class="wrow"><span class="pill-i">${w.kind}</span><span class="wt"><b>${esc(w.title)}</b> <span class="faint">${dFmt(w.date)} · ${esc(w.text.slice(0, 120))}</span></span><span class="bqa neg">${seur(w.amount)}</span><button class="lnk" data-act="maildone" data-v="${esc(w.id)}" title="Nicht mehr anzeigen, z. B. storniert oder erstattet">${ic("x", 13)}</button></div>`).join("")}</div>`;
+    ${wait.map(w => `<div class="wrow"><span class="pill-i">${w.kind}</span><span class="wt"><b>${esc(w.title)}</b> <span class="faint">${dFmt(w.date)} · ${esc(w.text.slice(0, 120))}</span></span><span class="bqa ${w.amount > 0 ? "pos" : "neg"}">${seur(w.amount)}</span><button class="lnk" data-act="maildone" data-v="${esc(w.id)}" title="Nicht mehr anzeigen, z. B. storniert oder erstattet">${ic("x", 13)}</button></div>`).join("")}</div>`;
   const cut30 = (() => { const x = new Date(); x.setDate(x.getDate() - 30); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; })();
   const gone = DB.bank_ack.filter(a => a.discarded && a.at >= cut30).sort((a, b) => b.at.localeCompare(a.at));
   const pend = DB.bank_ack.filter(a => a.kind === "receipt_restore");
