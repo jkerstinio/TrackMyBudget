@@ -16,6 +16,12 @@ def test_received():
     p = parse_paypal("Du hast eine Zahlung erhalten", "Du hast 36,00 € EUR erhalten Hallo Max Peter Mustermann! Erika Musterfrau hat dir 36,00 € EUR gesendet Transaktionsdatum 18.11.2026", D)
     assert p["direction"] == "in" and p["amount"] == 36.0 and p["merchant"] == "Erika Musterfrau"
 
+def test_refund():
+    p = parse_paypal("Die Rückzahlung von Beispielshop Payments ist unterwegs",
+                     "20,00 € EUR werden bis 14. Dezember 2026 zurückgezahlt.\nDeine Rückzahlung über 20,00 € EUR von Beispielshop Payments wurde veranlasst\n"
+                     "Die Gutschrift auf dein Bankkonto erfolgt am 14. Dezember 2026.\nSie haben ursprünglich am 28. November 2026 20,00 € EUR an Beispielshop Payments bezahlt.", D)
+    assert p == {"merchant": "Beispielshop Payments", "amount": 20.0, "date": "2026-12-14", "direction": "in", "refund": True}
+
 def test_unknown():
     assert parse_paypal("Neue Funktionen bei PayPal", "Entdecke jetzt ...", D) is None
 

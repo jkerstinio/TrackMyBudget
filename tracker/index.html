@@ -433,18 +433,18 @@ const Drive = {
     await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "https://accounts.google.com/gsi/client"; s.onload = res; s.onerror = () => rej(new Error("Google-Anmeldung nicht erreichbar")); document.head.append(s); });
   },
   // braucht einen Klick (Popup). Ist die Freigabe schon erteilt, schließt sich das Fenster sofort wieder.
-  async signIn() {
+  async signIn(consent) {
     await this.gis();
     let hint = null; try { hint = localStorage.getItem("tmb-ghint"); } catch { }
     await new Promise((res, rej) => {
-      const tc = google.accounts.oauth2.initTokenClient({ client_id: GDRIVE.clientId, scope: GDRIVE.scope, ...(hint ? { hint, prompt: "" } : {}),
-        callback: r => { if (r.error) return rej(new Error(r.error_description || r.error)); this.token = r.access_token; this.exp = Date.now() + (Number(r.expires_in) - 120) * 1000; try { sessionStorage.setItem("tmb-gtok", JSON.stringify({ t: this.token, e: this.exp })); } catch { } res(); },
+      const tc = google.accounts.oauth2.initTokenClient({ client_id: GDRIVE.clientId, scope: GDRIVE.scope + (MailSync.on() ? " " + GMAIL_SCOPE : ""), ...(hint ? { hint, prompt: consent ? "consent" : "" } : consent ? { prompt: "consent" } : {}),
+        callback: r => { if (r.error) return rej(new Error(r.error_description || r.error)); this.token = r.access_token; this.scopes = r.scope || ""; this.exp = Date.now() + (Number(r.expires_in) - 120) * 1000; try { sessionStorage.setItem("tmb-gtok", JSON.stringify({ t: this.token, e: this.exp, s: this.scopes })); } catch { } res(); },
         error_callback: e => rej(new Error(e?.type === "popup_closed" ? "Anmeldung abgebrochen" : e?.type === "popup_failed_to_open" ? "Popup blockiert – bitte Popups für diese Seite erlauben" : "Anmeldung fehlgeschlagen")) });
       tc.requestAccessToken();
     });
     if (!hint) try { const u = await (await this.api("about?fields=user(emailAddress)")).json(); if (u.user?.emailAddress) localStorage.setItem("tmb-ghint", u.user.emailAddress); } catch { }
   },
-  restore() { try { const o = JSON.parse(sessionStorage.getItem("tmb-gtok") || "null"); if (o && o.e > Date.now()) { this.token = o.t; this.exp = o.e; return true; } } catch { } return false; },
+  restore() { try { const o = JSON.parse(sessionStorage.getItem("tmb-gtok") || "null"); if (o && o.e > Date.now()) { this.token = o.t; this.exp = o.e; this.scopes = o.s || ""; return true; } } catch { } return false; },
   valid() { return !!this.token && this.exp > Date.now(); },
   async api(path, opt = {}) {
     if (!this.valid()) throw Object.assign(new Error("Google-Anmeldung abgelaufen"), { auth: true });
@@ -804,7 +804,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.07-9";
+const APP_VERSION = "2026.12.10-1";
 const Update = {
   latest: null,
   async check() {
@@ -1719,6 +1719,7 @@ PAGES.settings = function () {
     <p style="margin-top:10px"><button class="btn sm danger" data-act="clearrules">Gelernte Zuordnungen löschen</button></p></div></div>
   <div><div class="panel"><h2>Bank-Import</h2><p class="sub">Umsätze kommen über den Sammler (<code>tracker/collector</code>) von der ING.</p><p style="margin-top:8px"><button class="btn sm" data-act="collectorguide">Anleitung: Sammler einrichten</button></p>
     <p style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">Übernahme ab <input type="date" data-act="banksinceset" value="${bankSince()}"><span class="faint">${DB.bank_rules.length} gelernte Gegenseiten</span>${DB.bank_rules.length ? '<button class="btn sm danger" data-act="clearbankrules">Regeln löschen</button>' : ""}</p></div>
+  <div class="panel"><h2>Gmail</h2><p class="sub">Belege (PDF), PayPal-Zahlungen und -Rückzahlungen, Amazon-Bestellungen und Rechnungsmails direkt hier lesen: ohne Sammler und ohne App-Passwort. Nur lesend.</p>${gmailPanel()}</div>
   <div class="panel"><h2>Speicher</h2><p style="margin:8px 0 14px;line-height:1.5">${Store.mode === "drive" ? `<b>Google Drive</b>, Ordner „TrackMyBudget“ – jede Änderung wird sofort gespeichert. Einmal täglich entsteht eine Kopie in <code>backups/</code> (30 Tage). Der Tracker sieht nur diesen Ordner.` : Store.mode === "dir" ? `Ordner <b>${esc(Store.dir.name)}</b> – jede Änderung wird sofort in die JSON-Dateien geschrieben. Einmal täglich entsteht automatisch eine Kopie in <code>backups/</code> (30 Tage).` : `Daten liegen nur im Browser-Speicher. Bitte regelmäßig exportieren.`}</p>
     <p style="display:flex;gap:8px;flex-wrap:wrap">${Store.mode === "drive" ? `<button class="btn" data-act="gleave">Google Drive trennen</button>` : driveOk() ? `<button class="btn primary" data-act="gmove">${ic("cloud", 15)}Zu Google Drive umziehen</button>` : ""}${Store.supported && Store.mode !== "drive" ? `<button class="btn" data-act="pick">Anderen Ordner wählen</button>` : ""}${Store.mode === "dir" ? `<button class="btn" data-act="backupnow">Jetzt sichern</button>` : ""}
     <button class="btn" data-act="export">Alles exportieren</button><button class="btn" data-act="import">Importieren …</button></p><input type="file" id="importFile" accept=".json" hidden>
@@ -1740,16 +1741,176 @@ const normKey = s => s.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").r
 const bankAmt = t => t.bank?.amount ?? t.amount;
 const GENERIC_KEYS = new Set(["paypal", "amazon", "amzn"]);
 
+/* ============================ Gmail im Tracker ============================ */
+// Liest Belege (PDF), PayPal-Zahlungen, Amazon-Bestellungen und Mails mit Euro-Beträgen direkt über die Gmail-API (nur lesend).
+// Ergebnis liegt in Drive: mail_inbox.json, PDFs im Unterordner "mailbelege" (der Sammler gleicht nur "receipts" ab).
+const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly", MAIL_DAYS = 40;
+const MAIL_Q = {
+  receipts: "has:attachment filename:pdf -category:promotions -category:social -in:chats -label:TMB-erledigt -(from:me -to:me) {rechnung invoice beleg quittung ebon kassenbon receipt bestellung label:TMB-Belege from:rewe (from:me to:me)}",
+  paypal: "from:service@paypal.de",
+  orders: "from:bestellbestaetigung@amazon.de",
+  amounts: "-category:promotions -category:social -in:sent -in:chats -from:paypal.de -from:amazon.de -from:trustpilotmail.com -from:medallia.eu -subject:{geliefert zugestellt versendet unterwegs verpackt meinung bewerte bewertung} {rechnung bestellung bestellbestaetigung bestellbestätigung zahlung zahlungsbestaetigung quittung beleg kaufbeleg buchungsbestaetigung buchung abbuchung lastschrift order invoice receipt payment ticket}",
+};
+const MailParse = (() => {
+  const NUM = String.raw`(\d{1,3}(?:[. \u00a0\u202f]\d{3})*,\d{2}|\d+\.\d{2})`, AMOUNT = String.raw`(\d{1,3}(?:\.\d{3})*,\d{2})\s*€`;
+  const EUR_AFTER = new RegExp(NUM + String.raw`\s*(?:€|EUR\b)`, "g"), EUR_BEFORE = new RegExp(String.raw`(?:€|EUR)\s*` + NUM, "g");
+  const TOTAL = new RegExp(String.raw`(gesamtbetrag|gesamtsumme|rechnungsbetrag|endbetrag|gesamtpreis|zu zahlen|zahlbetrag|bezahlter betrag|abgebuchter betrag|gesamt|summe|total|betrag)[^\d€\n]{0,40}\n?[^\d€\n]{0,20}(?:(?:€|EUR)\s*` + NUM + "|" + NUM + String.raw`\s*(?:€|EUR\b))`, "gi");
+  const MON = { januar: 1, februar: 2, "märz": 3, april: 4, mai: 5, juni: 6, juli: 7, august: 8, september: 9, oktober: 10, november: 11, dezember: 12 };
+  const num = s => { s = s.replace(/[\s\u00a0\u202f]/g, ""); return s.includes(",") ? parseFloat(s.replace(/\./g, "").replace(",", ".")) : parseFloat(s); };
+  const sender = from => { const m = (from || "").match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>/); return ((m ? m[1].trim() : "") || (m ? m[2] : from || "").split("@").pop()).replace(/^[ "]+|[ "]+$/g, ""); };
+  function amounts(subject, body, date, from) {
+    const text = subject + "\n" + body;
+    const found = [...text.matchAll(EUR_AFTER)].map(m => num(m[1])).concat([...text.matchAll(EUR_BEFORE)].map(m => num(m[1]))).filter(a => a > 0 && a < 100000);
+    if (!found.length) return null;
+    const tm = [...text.matchAll(TOTAL)], total = tm.length ? num(tm[tm.length - 1][2] || tm[tm.length - 1][3]) : null;
+    const cnt = a => found.filter(x => x === a).length;
+    return { merchant: sender(from), total: total ?? Math.max(...found), total_sure: total != null, amounts: [...new Set(found)].sort((a, b) => cnt(b) - cnt(a) || b - a).slice(0, 12), date, subject: subject.slice(0, 140) };
+  }
+  function paypal(subject, body, date) {
+    const text = subject + "\n" + body;
+    // Rückzahlung eines Händlers: "Deine Rückzahlung über 20,00 € EUR von Beispielshop wurde veranlasst", Gutschrift kommt später
+    const rf = text.match(new RegExp(String.raw`R(?:ü|ue)ck(?:zahlung|erstattung)\s+(?:über|von)\s+` + AMOUNT + String.raw`\s*EUR\s+von\s+(.+?)\s+(?:wurde|ist|erhalten)`));
+    if (rf) {
+      const g = text.match(/(?:Gutschrift|zurückgezahlt)[^\n]*?(\d{1,2})\.\s*([A-Za-zÄÖÜäöü]+)\s+(\d{4})/) || text.match(/bis\s+(\d{1,2})\.\s*([A-Za-zÄÖÜäöü]+)\s+(\d{4})\s+zurückgezahlt/);
+      const mo = g && MON[g[2].toLowerCase()];
+      return { merchant: rf[2].replace(/…/g, "").trim(), amount: num(rf[1]), date: mo ? `${g[3]}-${pad(mo)}-${pad(Number(g[1]))}` : date, direction: "in", refund: true };
+    }
+    let m = text.match(new RegExp(String.raw`(?:haben|hast)\s+` + AMOUNT + String.raw`\s*EUR\s+an\s+(.+?)\s+(?:gezahlt|gesendet|autorisiert)`)), dir = "out";
+    if (!m) { m = text.match(new RegExp(String.raw`(?:haben|hast)\s+` + AMOUNT + String.raw`\s*EUR\s+(?:von\s+(.+?)\s+)?erhalten`)); dir = "in"; }
+    if (!m) return null;
+    const amount = num(m[1]); let merchant = (m[2] || "").replace(/^[ .&]+|[ .&]+$/g, "");
+    const h = body.match(/Händler\s*\n?\s*([^\n]+)/);
+    if (dir === "out" && h && h[1].trim().length > merchant.length) merchant = h[1].trim();
+    if (dir === "in" && !merchant) { const s = text.match(new RegExp(String.raw`([A-ZÄÖÜ][\wäöüß\-]+(?:[ \t]+[A-ZÄÖÜ][\wäöüß\-]+){0,3})[ \t]+hat dir[ \t]+` + AMOUNT)); merchant = s ? s[1].trim() : "PayPal"; }
+    const td = body.match(/Transaktionsdatum\s*\n?\s*(\d{2})\.(\d{2})\.(\d{4})/); if (td) date = `${td[3]}-${td[2]}-${td[1]}`;
+    return { merchant: merchant.replace(/…/g, "").trim(), amount: dir === "out" ? -amount : amount, date, direction: dir };
+  }
+  function amazon(subject, body, date) {
+    const o = body.match(/Bestellnr\.?\s*\n?\s*(\d{3}-\d{7}-\d{7})/), t = body.match(new RegExp(String.raw`Summe\s*\n?\s*` + NUM + String.raw`\s*EUR`));
+    if (!o || !t) return null;
+    const ships = [];
+    for (const line of body.split("\n")) {
+      if (/^\s*Zustellung:/.test(line)) { ships.push([]); continue; }
+      const it = line.match(/^\s*\* (.+)/);
+      if (it) { if (!ships.length) ships.push([]); ships[ships.length - 1].push({ name: it[1].trim().split(/\s+[|,]\s+/)[0].slice(0, 80), qty: 1, price: null }); continue; }
+      const s = ships[ships.length - 1], cur = s && s[s.length - 1];
+      const q = line.match(/^\s*Menge:\s*(\d+)/), pr = line.match(new RegExp(String.raw`^\s*` + NUM + String.raw`\s*EUR\s*$`));
+      if (cur && q) cur.qty = Number(q[1]); else if (cur && pr && cur.price == null) cur.price = num(pr[1]);
+    }
+    return { order: o[1], total: -num(t[1]), date, shipments: ships.filter(s => s.length) };
+  }
+  return { amounts, paypal, amazon };
+})();
+const Gm = {
+  walk(p, out = []) { out.push(p); (p.parts || []).forEach(c => this.walk(c, out)); return out; },
+  bytes: s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0)),
+  header: (p, n) => (p.headers || []).find(h => h.name.toLowerCase() === n.toLowerCase())?.value || "",
+  decode(p) { const cs = (this.header(p, "Content-Type").match(/charset="?([^";\s]+)/i) || [])[1] || "utf-8"; const b = this.bytes(p.body.data); try { return new TextDecoder(cs).decode(b); } catch { return new TextDecoder().decode(b); } },
+  text(payload) {
+    const plain = [], html = [];
+    for (const p of this.walk(payload)) { if (p.filename || !p.body?.data) continue; if (p.mimeType === "text/plain") plain.push(this.decode(p)); else if (p.mimeType === "text/html") html.push(this.decode(p)); }
+    if (plain.length && plain.some(x => /\d,\d\d|\d\.\d\d/.test(x))) return plain.join("\n");
+    let h = (html.join("\n") || plain.join("\n")).replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ").replace(/<br\s*\/?>|<\/(p|div|tr|td|li|h\d)>/gi, "\n").replace(/<[^>]+>/g, " ");
+    if (typeof document !== "undefined") { const ta = document.createElement("textarea"); ta.innerHTML = h; h = ta.value; } else h = h.replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&euro;|&#8364;/g, "€");
+    return h.replace(/[ \t\u00a0]+/g, " ");
+  },
+  day: ms => { const d = new Date(Number(ms)); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; },
+  gid: hex => BigInt("0x" + hex).toString(), // gleiche Mail-ID wie beim Sammler (IMAP X-GM-MSGID), damit Bestätigungen gültig bleiben
+  async sha1(b) { return [...new Uint8Array(await crypto.subtle.digest("SHA-1", b))].map(x => x.toString(16).padStart(2, "0")).join(""); },
+};
+async function pool(list, n, fn) { let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) await fn(list[i++]); })); }
+const MailSync = {
+  data: null, ver: null, running: false, lastTry: 0,
+  on() { try { return localStorage.getItem("tmb-gmail") === "1"; } catch { return false; } },
+  granted: () => (Drive.scopes || "").includes("gmail.readonly"),
+  async api(path) {
+    if (!Drive.valid()) throw Object.assign(new Error("Google-Anmeldung abgelaufen"), { auth: true });
+    const r = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/" + path, { headers: { Authorization: "Bearer " + Drive.token } });
+    if (r.status === 401) { Drive.token = null; throw Object.assign(new Error("Google-Anmeldung abgelaufen"), { auth: true }); }
+    if (!r.ok) { const t = await r.text(); throw new Error(/has not been used|is disabled|SERVICE_DISABLED/i.test(t) ? "Die Gmail-API ist im Google-Cloud-Projekt nicht aktiviert" : /insufficient|scope/i.test(t) ? "Gmail-Zugriff nicht freigegeben – unter Einstellungen „Gmail verbinden“" : "Gmail " + r.status + ": " + t.slice(0, 140)); }
+    return r.json();
+  },
+  async ids(q) { const out = []; let pt = ""; do { const r = await this.api("messages?" + new URLSearchParams({ q: q + " newer_than:" + MAIL_DAYS + "d", maxResults: 200, ...(pt ? { pageToken: pt } : {}) })); out.push(...(r.messages || []).map(m => m.id)); pt = r.nextPageToken; } while (pt && out.length < 1000); return out; },
+  async load() { const f = Drive.files["mail_inbox.json"]; if (!f) { this.data = null; return; } if (this.data && this.ver === Drive.sig(f)) return; this.data = JSON.parse(await Drive.read("mail_inbox.json")); this.ver = Drive.sig(f); },
+  view() {
+    const d = this.data, st = this.running ? "ok" : this.on() && !this.granted() && Drive.valid() ? "Gmail-Freigabe fehlt – unter Einstellungen „Gmail verbinden“" : null;
+    if (!d) return { status: st || (this.running ? "ok" : "noch kein Abruf"), receipts: [], paypal: [], orders: [], mails: [] };
+    return { status: st || d.status, message: st ? "" : d.message, receipts: d.receipts || [], paypal: d.paypal || [], orders: d.orders || [], mails: d.mails || [] };
+  },
+  stale() { return !this.data || Date.now() - new Date(this.data.run_at).getTime() > 30 * 60e3; },
+  auto(force) {
+    if (!this.on() || Store.mode !== "drive" || !Drive.valid() || !this.granted() || this.running) return;
+    if (!force && !(this.stale() && Date.now() - this.lastTry > 10 * 60e3)) return;
+    this.run().then(() => { attachMail(); processInbox(); render(); });
+  },
+  async run() {
+    if (this.running) return;
+    this.running = true; this.lastTry = Date.now(); render();
+    const p0 = this.data || {}, today = todayStr(), cut = new Date(); cut.setDate(cut.getDate() - 60);
+    const cutoff = `${cut.getFullYear()}-${pad(cut.getMonth() + 1)}-${pad(cut.getDate())}`;
+    const d = { version: 1, run_at: new Date().toISOString(), status: "ok", message: "", receipts: [...(p0.receipts || [])], paypal: [...(p0.paypal || [])], orders: [...(p0.orders || [])], mails: [...(p0.mails || [])], seen: [...(p0.seen || [])], hashes: { ...(p0.hashes || {}) } };
+    const n = { receipts: 0, paypal: 0, orders: 0, mails: 0 };
+    try {
+      // Belege: erledigte aus Drive löschen, neue PDFs hochladen
+      const folder = await Drive.folder("mailbelege"), done = d.receipts.filter(r => ackHas(r.id, "receipt_done"));
+      if (done.length) { const inDrive = await Drive.list(`'${folder}' in parents`); for (const r of done) { const f = inDrive.find(x => x.name === r.file); if (f) try { await Drive.api("files/" + f.id, { method: "DELETE" }); } catch { } } }
+      d.receipts = d.receipts.filter(r => !done.includes(r));
+      const have = new Set(d.receipts.map(r => r.gm_id));
+      for (const hex of await this.ids(MAIL_Q.receipts)) {
+        const gid = Gm.gid(hex); if (have.has(gid) || ackHas(gid, "receipt_done")) continue;
+        const m = await this.api(`messages/${hex}?format=full`), date = Gm.day(m.internalDate), from = Gm.header(m.payload, "From"), subject = Gm.header(m.payload, "Subject");
+        let k = 0;
+        for (const p of Gm.walk(m.payload)) {
+          if (!p.filename || !(/\.pdf$/i.test(p.filename) || p.mimeType === "application/pdf")) continue;
+          const rid = ++k === 1 ? gid : gid + "-" + k; if (ackHas(rid, "receipt_done")) continue;
+          const b = p.body?.data ? Gm.bytes(p.body.data) : Gm.bytes((await this.api(`messages/${hex}/attachments/${p.body.attachmentId}`)).data);
+          const h = await Gm.sha1(b); if (d.hashes[h] && d.hashes[h].id !== rid) continue; // dieselbe PDF in mehreren Mails: nur einmal
+          const file = rid + "_" + p.filename.replace(/[^\w.\-]+/g, "_").slice(-80);
+          await Drive.write(file, b, "application/pdf", folder);
+          d.hashes[h] = { id: rid, date }; d.receipts.push({ id: rid, gm_id: gid, file, folder: "mailbelege", date, from, subject }); n.receipts++;
+        }
+      }
+      // PayPal, Amazon und übrige Mails mit Beträgen: jede Mail nur einmal lesen
+      const seen = new Set(d.seen.map(s => s.id));
+      for (const [kind, key] of [["paypal", "paypal"], ["orders", "orders"], ["amounts", "mails"]]) {
+        const todo = (await this.ids(MAIL_Q[kind])).filter(h => !seen.has(Gm.gid(h)));
+        await pool(todo, 4, async hex => {
+          const gid = Gm.gid(hex), m = await this.api(`messages/${hex}?format=full`);
+          const subj = Gm.header(m.payload, "Subject"), body = Gm.text(m.payload), date = Gm.day(m.internalDate);
+          const p = kind === "paypal" ? MailParse.paypal(subj, body, date) : kind === "orders" ? MailParse.amazon(subj, body, date) : MailParse.amounts(subj, body, date, Gm.header(m.payload, "From"));
+          if (p) {
+            if (kind === "paypal") p.id = "pp:" + gid; else if (kind === "orders") Object.assign(p, { id: "az:" + p.order, merchant: "Amazon", gm_id: gid }); else Object.assign(p, { id: "m:" + gid, gm_id: gid });
+            if (!d[key].some(x => x.id === p.id)) { d[key].push(p); n[key]++; }
+          }
+          seen.add(gid); d.seen.push({ id: gid, date: today });
+        });
+      }
+    } catch (e) { d.status = "error"; d.message = e.message; console.warn(e); }
+    for (const k of ["paypal", "orders", "mails"]) d[k] = d[k].filter(x => x.date >= cutoff);
+    d.seen = d.seen.filter(s => s.date >= cutoff); d.hashes = Object.fromEntries(Object.entries(d.hashes).filter(([, v]) => v.date >= cutoff));
+    d.counts = n;
+    try { this.ver = Drive.sig(await Drive.write("mail_inbox.json", JSON.stringify(d))); } catch (e) { d.status = "error"; d.message ||= e.message; }
+    this.data = d; this.running = false;
+    return d;
+  },
+};
+// Gmail-Ergebnis aus dem Tracker statt der Gmail-Daten des Sammlers verwenden
+function attachMail() {
+  if (!MailSync.on() || Store.mode !== "drive") return;
+  Inbox.data ||= { version: 1, items: [], accounts: [] };
+  Inbox.data.mail = MailSync.view();
+}
 async function loadInbox(force) {
   if (Store.mode === "drive") {
     try {
       if (!Drive.valid()) return;
       if (Date.now() - (Drive.at || 0) > 5000) await Drive.refresh();
-      const f = Drive.files["bank_inbox.json"], v = f ? f.version : 0;
-      if (!force && v === Inbox.mtime) return;
+      const f = Drive.files["bank_inbox.json"], mf = MailSync.on() ? Drive.files["mail_inbox.json"] : null, v = (f ? f.version : 0) + "|" + (mf ? Drive.sig(mf) : "");
+      if (!force && v === Inbox.mtime) { MailSync.auto(); return; }
       Inbox.mtime = v; Inbox.data = f ? JSON.parse(await Drive.read("bank_inbox.json")) : null;
+      if (MailSync.on()) await MailSync.load();
     } catch (e) { console.warn(e); return; }
-    processInbox(); render(); return;
+    attachMail(); processInbox(); render(); MailSync.auto(force); return;
   }
   if (Store.mode !== "dir") return;
   try {
@@ -1869,6 +2030,12 @@ function enrich(it) {
   if (it.key === "paypal") {
     const pp = (Inbox.data?.mail?.paypal || []).find(p => Math.abs(p.amount - it.amount) < 0.005 && nearDate(p.date, it.date, 5) && (!ackHas(p.id, "paypal_used") || DB.bank_ack.some(a => a.id === p.id && a.kind === "paypal_used" && a.for === it.id)));
     if (pp) { v.merchant = pp.merchant; v.key = "pp:" + normKey(pp.merchant); v.paypal = pp.id; }
+    if (pp?.refund) {
+      v.refund = true;
+      const orig = DB.transactions.filter(t => t.amount < 0 && sameAmt(-t.amount, it.amount) && dayDiff(t.date, it.date) >= 0 && dayDiff(t.date, it.date) <= 120 && (t.bank?.key === v.key || normKey(baseDesc(t.description)).includes(normKey(pp.merchant).slice(0, 6)))).sort((a, b) => b.date.localeCompare(a.date))[0];
+      if (orig) { v.suggest = orig.category_id; v.refundOf = orig.id; }
+      v.info ||= { kind: "mail", id: pp.id, label: "PayPal-Rückzahlung", text: pp.merchant + (orig ? " · Zahlung vom " + dFmt(orig.date) : "") };
+    }
   }
   return v;
 }
@@ -2080,8 +2247,8 @@ function ignoreQueued(id) {
   const v = Inbox.queue.find(x => x.id === id); if (!v) return;
   ackAdd(v.id, "ignored"); processInbox(); Store.touch("bank_ack");
 }
-async function inboxFile(name) {
-  if (Store.mode === "drive") return Drive.blob("receipts", name);
+async function inboxFile(name, folder) {
+  if (Store.mode === "drive") return Drive.blob(folder || "receipts", name);
   const dir = await (await Store.dir.getDirectoryHandle("inbox")).getDirectoryHandle("receipts");
   return (await dir.getFileHandle(name)).getFile();
 }
@@ -2099,7 +2266,7 @@ async function openInboxReceipt(rid) {
   const r = Inbox.receipts.find(x => x.id === rid); if (!r) return;
   openDialog(`<div class="dlg"><h2>Beleg wird gelesen…</h2><p class="sub" style="margin:0">${esc(r.subject || r.file)}</p></div>`);
   try {
-    const file = await inboxFile(r.file), draft = await readReceipt(file, senderName(r.from)), inv = draft.invoice;
+    const file = await inboxFile(r.file, r.folder), draft = await readReceipt(file, senderName(r.from)), inv = draft.invoice;
     const date = draft.date || r.date;
     // Rechnungen werden oft erst Tage bis Wochen später abgebucht (Lastschrift)
     const near = d => nearDate(d, date, 4) || (inv && dayDiff(date, d) >= 0 && dayDiff(date, d) <= 21);
@@ -2138,6 +2305,15 @@ function restoreAck(id) {
 }
 const helpStep = (n, t, d) => `<div style="display:flex;gap:12px;margin:12px 0"><span style="flex:none;width:24px;height:24px;border-radius:99px;background:var(--accent-soft,var(--hover));color:var(--accent);font-weight:800;display:grid;place-items:center;font-size:13px">${n}</span><div><b>${t}</b><div class="sub" style="margin-top:2px;line-height:1.55">${d}</div></div></div>`;
 // Anleitung für eigene Nutzer: Sammler herunterladen, FinTS-Nummer beantragen, einrichten
+function gmailPanel() {
+  if (Store.mode !== "drive") return '<p class="faint" style="margin-top:8px">Braucht Google Drive als Speicher (unten „Zu Google Drive umziehen“). Mit Datenordner liest weiterhin der Sammler Gmail.</p>';
+  if (!MailSync.on()) return `<p style="margin-top:10px"><button class="btn primary" data-act="gmailon">Gmail verbinden</button></p><p class="faint" style="font-size:12.5px;margin-top:8px;line-height:1.5">Google fragt einmal nach Lesezugriff auf Gmail. Weil diese App nicht von Google geprüft ist, erscheint dabei „Google hat diese App nicht überprüft“ → „Erweitert“ → „Weiter“. Danach liest der Tracker die letzten ${MAIL_DAYS} Tage beim Öffnen und alle 30 Minuten.</p>`;
+  const d = MailSync.data, when = d ? new Date(d.run_at).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }) : "noch nie";
+  const st = MailSync.running ? '<span class="pill">läuft …</span>' : !MailSync.granted() ? '<span class="pill bad">Freigabe fehlt</span>' : d?.status === "error" ? `<span class="pill bad">Fehler</span> ${esc(d.message)}` : d ? '<span class="pill ok">ok</span>' : "";
+  return `<p style="margin-top:10px;line-height:1.6">Letzter Abruf: <b>${when}</b> ${st}${d?.counts ? `<br><span class="faint">Neu: ${d.counts.receipts} Belege, ${d.counts.paypal} PayPal, ${d.counts.orders} Bestellungen, ${d.counts.mails} Mails · gesamt ${(d.receipts || []).length} offene Belege</span>` : ""}</p>
+    <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${MailSync.granted() ? `<button class="btn sm" data-act="gmailrun"${MailSync.running ? " disabled" : ""}>Jetzt abrufen</button>` : '<button class="btn sm primary" data-act="gmailon">Freigabe erteilen</button>'}<button class="btn sm ghost" data-act="gmailoff">Ausschalten</button></p>
+    <p class="faint" style="font-size:12.5px;margin-top:8px">Solange das an ist, nutzt der Tracker nur diese Gmail-Daten. Im Sammler kann <code>[gmail] address</code> dann leer bleiben.</p>`;
+}
 function collectorGuide() {
   const step = helpStep, a = (href, t) => `<a href="${href}" target="_blank" rel="noopener">${t}</a>`;
   openDialog(`<div class="dlg" style="max-width:640px"><h2>Sammler einrichten</h2>
@@ -2149,9 +2325,9 @@ function collectorGuide() {
     ${step(4, "Konfiguration anlegen", `In <code>tracker/collector</code> die Datei <code>config.example.toml</code> kopieren und die Kopie <code>config.toml</code> nennen. Darin eintragen:
       <ul style="margin:6px 0 0 18px;padding:0"><li><code>product_id</code>: deine Nummer aus Schritt 3</li><li><code>login</code>: dein Benutzername aus dem Online-Banking (oder leer lassen, dann fragt Schritt 5)</li>
       <li>unter <code>[accounts]</code> je Konto <code>"IBAN" = "Kontoname"</code>. Der Kontoname muss genau so heißen wie das Konto hier im Tracker.</li><li><code>own_names</code>: deine Namen, damit Überweisungen zwischen eigenen Konten als Umbuchung erkannt werden</li>
-      <li>optional <code>[gmail] address</code> für Belege und PayPal-Mails</li></ul>Passwörter gehören <b>nicht</b> in diese Datei.`)}
+      <li>Gmail: hier nicht nötig, das liest der Tracker selbst (Einstellungen → Gmail). Nur wer statt Google Drive einen Datenordner nutzt, trägt <code>[gmail] address</code> ein.</li></ul>Passwörter gehören <b>nicht</b> in diese Datei.`)}
     ${step(5, "einrichten.cmd starten", "Doppelklick. Beim ersten Mal wird die Python-Umgebung eingerichtet. Danach fragt es nach dem Bank-Passwort und, falls Gmail eingetragen ist, nach einem Gmail-App-Passwort. Beides landet nur im Windows-Anmeldeinformationsspeicher. Den ersten Abruf in der Banking-App freigeben.")}
-    ${step(6, "Gmail (optional)", `Unter ${a("https://myaccount.google.com/apppasswords", "Google-App-Passwörter")} ein App-Passwort erzeugen (dafür muss die Bestätigung in zwei Schritten aktiv sein). Der Sammler liest damit nur Mails, die nach Rechnung, Beleg oder Zahlung aussehen.`)}
+    ${step(6, "Gmail", `Mit Google Drive: im Tracker unter <b>Einstellungen → Gmail verbinden</b>. Kein App-Passwort nötig. Nur mit Datenordner: unter ${a("https://myaccount.google.com/apppasswords", "Google-App-Passwörter")} ein App-Passwort für den Sammler erzeugen.`)}
     ${step(7, "Datenordner verbinden", `<b>Ordner:</b> Tracker öffnen, „Datenordner wählen“ klicken und den Ordner <code>tracker/data</code> aus dem Download wählen (in <code>config.toml</code> steht dafür <code>data = "../data"</code>).<br><b>Google Drive:</b> Der Sammler braucht zusätzlich eine Desktop-Client-ID aus demselben Google-Cloud-Projekt wie diese Seite. Die gibt es auf Nachfrage beim Betreiber. Eintragen unter <code>[drive]</code>, dann <b>drive_verbinden.cmd</b> starten.`)}
     ${step(8, "Täglich automatisch", "<b>aufgabe_anlegen.cmd</b> starten: Der Sammler läuft dann täglich um 7:00 und nach jeder Anmeldung, ohne Fenster. Sofort abrufen geht jederzeit mit <b>abrufen.cmd</b>.")}
     ${step(9, "Im Tracker", "„Neue Umsätze“ öffnen und das Übernahme-Datum wählen. Ab diesem Tag kommen die Bankbuchungen herein.")}
@@ -2296,6 +2472,9 @@ document.addEventListener("click", async e => {
       case "inboxhelp": inboxHelp(); break;
       case "appreload": if (Store.mode === "drive" && Drive.exp - Date.now() < 50 * 60e3) { try { await Drive.signIn(); } catch { } } location.reload(); break;
       case "collectorguide": collectorGuide(); break;
+      case "gmailon": try { localStorage.setItem("tmb-gmail", "1"); await Drive.signIn(true); if (!MailSync.granted()) { toast("Gmail-Zugriff wurde nicht freigegeben"); render(); break; } toast("Gmail verbunden – lese Mails …"); await MailSync.run(); attachMail(); processInbox(); render(); toast(MailSync.data?.status === "ok" ? "Gmail gelesen" : "Gmail: " + MailSync.data?.message); } catch (err) { toast(err.message); render(); } break;
+      case "gmailrun": await MailSync.run(); attachMail(); processInbox(); render(); toast(MailSync.data?.status === "ok" ? "Gmail gelesen" : "Gmail: " + MailSync.data?.message); break;
+      case "gmailoff": localStorage.removeItem("tmb-gmail"); MailSync.data = null; render(); loadInbox(true); toast("Gmail im Tracker ausgeschaltet"); break;
       case "inboxreload": await loadInbox(true); toast("Neu eingelesen"); break;
       case "banksince": { const val = $("#sinceInp")?.value; if (!val) break; DB.bank_ack = DB.bank_ack.filter(a => a.kind !== "since"); DB.bank_ack.push({ id: val, kind: "since", at: todayStr() }); processInbox(); Store.touch("bank_ack"); break; }
       case "depotaccept": { const dp = Inbox.data?.depot; if (dp) saveDepotValue(dp.date, dp.value, true); break; }

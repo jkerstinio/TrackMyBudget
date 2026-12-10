@@ -25,6 +25,8 @@ Der Tracker übernimmt alles auf der Seite **„Neue Umsätze“**.
 
 ## Einrichtung
 
+- **Gmail im Tracker (empfohlen mit Google Drive):** Einstellungen → „Gmail verbinden“. Der Tracker liest Belege, PayPal-Zahlungen und -Rückzahlungen, Amazon-Bestellungen und Rechnungsmails selbst über die Gmail-API (nur lesend, letzte 40 Tage, beim Öffnen und alle 30 Minuten). Ergebnis: `mail_inbox.json` und PDFs im Drive-Unterordner `mailbelege`. Solange das an ist, ignoriert der Tracker die Gmail-Daten des Sammlers; Schritt 1 und die Gmail-Adresse in `config.toml` entfallen dann. Voraussetzung im Google-Cloud-Projekt: Gmail-API aktiviert, Bereich `gmail.readonly` freigegeben, Nutzer als Testnutzer eingetragen.
+- **PayPal-Rückzahlung:** Die Mail „Die Rückzahlung von … ist unterwegs“ liefert Händler und Gutschriftsdatum. Die spätere PayPal-Gutschrift der ING bekommt den Händler und als Vorschlag die Kategorie der ursprünglichen Zahlung.
 1. **Gmail**: nur ein App-Passwort unter myaccount.google.com/apppasswords erzeugen und mit `einrichten.cmd` ablegen. Belege, die nicht von selbst gefunden werden (z. B. Kaufland, dm-App), an sich selbst schicken mit „Beleg“ im Betreff oder mit dem Label `TMB/Belege` versehen.
 2. `tracker/collector/config.toml` prüfen (Produkt-ID, Konten, Gmail-Adresse; optional `login` = ING-Benutzername).
 3. **`einrichten.cmd`** starten: ING-Passwort und Gmail-App-Passwort im Windows-Speicher ablegen, erster Abruf mit Freigabe in der ING-App.

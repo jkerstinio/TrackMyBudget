@@ -96,9 +96,22 @@ def parse_amounts(subject: str, body: str, date: dt.date, sender: str) -> dict |
             "amounts": amounts, "date": date.isoformat(), "subject": subject[:140]}
 
 
+MONTHS_DE = {"januar": 1, "februar": 2, "märz": 3, "april": 4, "mai": 5, "juni": 6, "juli": 7, "august": 8,
+             "september": 9, "oktober": 10, "november": 11, "dezember": 12}
+
+
 def parse_paypal(subject: str, body: str, date: dt.date) -> dict | None:
     """PayPal-Zahlungsbestätigung -> {merchant, amount, date, direction}. Unbekannte Mails -> None."""
     text = subject + "\n" + body
+    # Rückzahlung eines Händlers: "Deine Rückzahlung über 20,00 € EUR von Beispielshop wurde veranlasst"
+    rf = re.search(r"R(?:ü|ue)ck(?:zahlung|erstattung)\s+(?:über|von)\s+" + AMOUNT + r"\s*EUR\s+von\s+(.+?)\s+(?:wurde|ist|erhalten)", text)
+    if rf:
+        g = re.search(r"(?:Gutschrift|zurückgezahlt)[^\n]*?(\d{1,2})\.\s*([A-Za-zÄÖÜäöü]+)\s+(\d{4})", text) or \
+            re.search(r"bis\s+(\d{1,2})\.\s*([A-Za-zÄÖÜäöü]+)\s+(\d{4})\s+zurückgezahlt", text)
+        mo = MONTHS_DE.get(g.group(2).lower()) if g else None
+        return {"merchant": rf.group(2).replace("…", "").strip(), "amount": _num(rf.group(1)),
+                "date": dt.date(int(g.group(3)), mo, int(g.group(1))).isoformat() if mo else date.isoformat(),
+                "direction": "in", "refund": True}
     # Ausgehend: "Sie haben 30,98 € EUR an Beispielshop gezahlt" / "... an X autorisiert" / Betreff "Beleg für Ihre Zahlung an X"
     m = re.search(r"(?:haben|hast)\s+" + AMOUNT + r"\s*EUR\s+an\s+(.+?)\s+(?:gezahlt|gesendet|autorisiert)", text)
     direction = "out"
