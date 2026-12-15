@@ -191,6 +191,7 @@ dialog::backdrop{background:rgba(20,20,25,.45)}
 .qchip{display:inline-flex;align-items:center;gap:5px;border:1px solid color-mix(in oklab,oklch(70% calc(.14*var(--k)) var(--h)) 45%,var(--border));background:color-mix(in oklab,oklch(70% calc(.14*var(--k)) var(--h)) 12%,var(--surface));border-radius:99px;padding:4px 11px;font:inherit;font-size:13px;font-weight:600;color:var(--text);cursor:pointer}
 .qchip:hover{background:color-mix(in oklab,oklch(70% calc(.14*var(--k)) var(--h)) 26%,var(--surface))}.qsel{font-size:13px;padding:4px 8px;border-radius:99px}
 .minfo{display:flex!important;gap:5px;align-items:baseline;color:var(--text-muted);margin-top:2px}.minfo svg{flex:none;position:relative;top:2px}.minfo b{white-space:nowrap}
+.oitems{margin:6px 0 2px;display:grid;grid-template-columns:1fr auto;gap:2px 14px;font-size:12.5px;color:var(--text-muted);max-width:460px}.oitems span:nth-child(2n){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.oitems .odisc{color:var(--positive)}
 #htip{position:fixed;z-index:60;width:min(440px,calc(100vw - 16px));max-height:70vh;overflow:auto;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.18);padding:12px 14px;font-size:12.5px;pointer-events:none}#htip .ht-h{display:flex;justify-content:space-between;gap:10px;margin-bottom:6px}#htip .ht-h span{color:var(--text-muted);white-space:nowrap}#htip table{width:100%;border-collapse:collapse}#htip th{font-size:11px;color:var(--text-muted);font-weight:600;text-align:left;padding:3px 4px;border-bottom:1px solid var(--border)}#htip td{padding:3px 4px;border:0}#htip td.w{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#htip .num{text-align:right;white-space:nowrap}table.heat td[data-hm]{cursor:help}
 .pill-p,.pill-i{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:99px;vertical-align:2px;margin-right:4px}.pill-p{background:var(--warning-soft);color:var(--warning)}.pill-i{background:var(--hover);color:var(--text-muted)}.pill-ing{display:inline-block;font-size:10.5px;font-weight:800;letter-spacing:.03em;padding:1px 6px;border-radius:5px;vertical-align:2px;margin-right:4px;background:#ff6200;color:#fff}
 .src{font-size:11.5px;font-weight:700;padding:1px 8px;border-radius:99px;white-space:nowrap}.src.auto{background:var(--hover);color:var(--text-muted)}.src.me{background:color-mix(in oklab,var(--accent) 14%,var(--surface));color:var(--accent)}
@@ -804,7 +805,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.15-1";
+const APP_VERSION = "2026.12.15-2";
 const Update = {
   latest: null,
   async check() {
@@ -2008,6 +2009,13 @@ function openOrders() {
   return (m.orders || []).filter(o => o.date >= since && o.date >= from && o.shipments?.length && !ackHas(o.id, "receipt_done") && !ackHas(o.id, "mail_done") && !DB.transactions.some(t => t.order === o.order)
     && !bank.some(b => orderNo(b.purpose) === o.order || (sameAmt(b.amount, o.total) && dayDiff(o.date, b.date) >= -3 && dayDiff(o.date, b.date) <= 21)));
 }
+// kleine Aufstellung in der Vorschau: Artikel mit Preis, Rabatt/Versand als Differenz zur Summe
+function orderList(r) {
+  const its = r.items || [], rows = its.map(i => [(i.qty > 1 ? i.qty + "× " : "") + shortItem(i.name), i.price == null ? "?" : fmtNum(i.price * (i.qty || 1))]);
+  const diff = its.every(i => i.price != null) ? r2(Math.abs(r.amount) - itemsSum(its)) : 0;
+  if (Math.abs(diff) > 0.004) rows.push([diff < 0 ? "Rabatt / Gutschein" : "Versand / Sonstiges", fmtNum(diff), true]);
+  return `<div class="oitems">${rows.map(([n, p, d]) => `<span${d ? ' class="odisc"' : ""} title="${esc(n)}">${esc(n)}</span><span${d ? ' class="odisc"' : ""}>${p} €</span>`).join("")}</div>`;
+}
 // Bestellung als Beleg-Entwurf: Artikel als Positionen, Rabatt/Versand als eigene Zeile, damit die Summe stimmt
 function openOrder(r) {
   const o = (Inbox.data?.mail?.orders || []).find(x => x.id === r.id); if (!o) return;
@@ -2072,7 +2080,7 @@ function processInbox() {
   Inbox.receipts = [...byMail.values()].map(g => ({ ...(g.find(x => /receipt|quittung|beleg|ebon|kassenbon/i.test(x.file)) || g[0]), ids: g.map(x => x.id), pdfs: g.length }))
     .filter(r => !r.ids.some(i => ackHas(i, "receipt_done")));
   // Amazon-Bestellungen (Mail ohne PDF) wie Belege vorab buchen; die ING-Buchung wird später über die Bestellnummer verknüpft
-  Inbox.receipts.push(...openOrders().map(o => ({ id: o.id, kind: "order", order: o.order, subject: "Amazon-Bestellung " + o.order, from: "Amazon", date: o.date, amount: -Math.abs(o.total), text: o.shipments.flat().map(i => shortItem(i.name)).join(" · "), ids: [o.id], pdfs: 0 })));
+  Inbox.receipts.push(...openOrders().map(o => ({ id: o.id, kind: "order", order: o.order, subject: "Amazon-Bestellung " + o.order, from: "Amazon", date: o.date, amount: -Math.abs(o.total), items: o.shipments.flat(), ids: [o.id], pdfs: 0 })));
   const back2 = DB.bank_ack.filter(a => a.kind === "receipt_restore" && Inbox.receipts.some(r => r.id === a.id));
   if (back2.length) { DB.bank_ack = DB.bank_ack.filter(a => !back2.includes(a)); Store.dirty.add("bank_ack"); }
   const back = DB.transactions.filter(t => t.auto === "rule" && t.bank && GENERIC_KEYS.has(t.bank.key) && !t.split);
@@ -2452,7 +2460,7 @@ PAGES.inbox = function () {
       ${groups.map(([a, vs]) => (a ? `<div class="grp">${accPill(a)} <span class="faint">· ${vs.length} offen · ${seur(r2(sum(vs.map(v => v.amount))))}</span></div>` : "") + vs.map(qRow).join("")).join("")}</div>`;
   }
   if (Inbox.receipts.length) body += `<div class="panel">${stepH(++n, "Belege zuordnen", "Kassenbons werden nach Kategorien aufgeteilt, Rechnungen mit dem Endbetrag der passenden Bankbuchung zugeordnet, Amazon-Bestellungen vorab gebucht und später mit der Abbuchung verknüpft. Nichts zu buchen? Verwerfen.", Inbox.receipts.length)}
-    ${Inbox.receipts.map(r => r.kind === "order" ? `<div class="bq"><div class="bqh"><div class="bqm"><b>${esc(r.subject)}</b><small>${dFmt(r.date)} · ${esc(r.text.slice(0, 140))}</small><small class="minfo">${ic("box", 13)}Noch nicht von der ING gebucht. Jetzt buchen, die Abbuchung wird später verknüpft.</small></div><div class="bqa neg">${seur(r.amount)}</div>
+    ${Inbox.receipts.map(r => r.kind === "order" ? `<div class="bq"><div class="bqh"><div class="bqm"><b>${esc(r.subject)}</b><small>${dFmt(r.date)}</small>${orderList(r)}<small class="minfo">${ic("box", 13)}Noch nicht von der ING gebucht. Jetzt buchen, die Abbuchung wird später verknüpft.</small></div><div class="bqa neg">${seur(r.amount)}</div>
       <div style="display:flex;gap:4px;align-items:center"><button class="btn sm primary" data-act="inboxreceipt" data-v="${esc(r.id)}">${ic("box", 14)}Buchen</button><button class="lnk" data-act="receiptdone" data-v="${esc(r.id)}" title="Nicht vorab buchen: kommt dann normal mit der ING-Buchung. Lässt sich unter „Verworfen“ zurückholen.">Verwerfen</button></div></div></div>`
       : `<div class="bq"><div class="bqh"><div class="bqm"><b>${esc(r.subject || r.file)}</b><small>${dFmt(r.date)} · ${esc(senderName(r.from) || r.from || "")}${r.pdfs > 1 ? ` · ${r.pdfs} PDFs` : ""}</small></div>
       <div style="display:flex;gap:4px;align-items:center"><button class="btn sm primary" data-act="inboxreceipt" data-v="${esc(r.id)}">${ic("receipt", 14)}Zuordnen</button><button class="lnk" data-act="receiptdone" data-v="${esc(r.id)}" title="Kein Beleg für eine Buchung. Lässt sich unter „Verworfen“ zurückholen.">Verwerfen</button></div></div></div>`).join("")}</div>`;
