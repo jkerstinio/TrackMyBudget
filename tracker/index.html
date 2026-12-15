@@ -804,7 +804,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.10-2";
+const APP_VERSION = "2026.12.15-1";
 const Update = {
   latest: null,
   async check() {
@@ -1050,11 +1050,11 @@ async function nextReceipt() {
 }
 function receiptDialog(file, draft, info, link) {
   const st = { cat: draft.items.map(i => i.category_id), amt: draft.items.map(i => fmtNum(i.net)), ex: new Set(), tags: [draft.merchant].filter(Boolean) };
-  const lastAcc = link?.tx?.account_id || Number(localStorage.getItem("tmb-last-acc")) || "";
+  const lastAcc = link?.tx?.account_id || link?.acc || Number(localStorage.getItem("tmb-last-acc")) || "";
   openDialog(`<form class="dlg" id="rform"><div style="display:flex;justify-content:space-between;align-items:flex-start"><div><h2>Beleg prüfen</h2><p class="sub" style="margin:2px 0 0">${esc(file.name)}${info}</p></div><button type="button" class="btn ghost" data-act="receiptskip">${ic("x", 16)}</button></div>
     <div class="row3"><div class="field"><label>Händler</label><input name="merchant" value="${esc(draft.merchant || "")}" required></div><div class="field"><label>Datum</label><input type="date" name="date" value="${link?.tx?.date || draft.date || todayStr()}" required></div>
     <div class="field"><label>Konto${draft.payment ? ` · ${draft.payment === "card" ? "Karte" : "Bar"}` : ""}</label><select name="account"><option value="">Bitte wählen…</option>${DB.accounts.map(a => `<option value="${a.id}"${a.id === lastAcc ? " selected" : ""}>${esc(a.name)}</option>`).join("")}</select></div></div>
-    ${link ? (link.tx ? `<div class="okbox">Wird der Bankbuchung <b>${esc(baseDesc(link.tx.description))}</b> vom ${dFmt(link.tx.date)} (${eur(bankAmt(link.tx))}) zugeordnet und nach Kategorien aufgeteilt.${draft.total != null && Math.abs(draft.total + bankAmt(link.tx)) > 0.005 ? " Achtung: Betrag weicht vom Beleg ab." : ""}</div>` : `<div class="warnbox">Keine passende Bankbuchung gefunden. Der Beleg wird als eigene Buchung angelegt.</div>`) : ""}
+    ${link ? (link.tx ? `<div class="okbox">Wird der Bankbuchung <b>${esc(baseDesc(link.tx.description))}</b> vom ${dFmt(link.tx.date)} (${eur(bankAmt(link.tx))}) zugeordnet und nach Kategorien aufgeteilt.${draft.total != null && Math.abs(draft.total + bankAmt(link.tx)) > 0.005 ? " Achtung: Betrag weicht vom Beleg ab." : ""}</div>` : link.order ? `<div class="okbox">Wird jetzt gebucht. Sobald die ING abbucht, wird ihre Buchung über die Bestellnummer damit verknüpft, auch wenn Amazon in mehreren Teilen abbucht.</div>` : `<div class="warnbox">Keine passende Bankbuchung gefunden. Der Beleg wird als eigene Buchung angelegt.</div>`) : ""}
     ${draft.warnings.length ? `<div class="warnbox">${draft.warnings.map(w => `<div>⚠ ${esc(w)}</div>`).join("")}</div>` : ""}
     <div class="field"><span>Tags der Buchungen</span><div id="tagBox"></div></div><datalist id="alltags">${DB.tags.map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>
     <div class="fchips" id="rtot" style="margin:0"></div><div class="ritems" id="ritems"></div><div class="rsum" id="rsum"></div><div id="rerr"></div>
@@ -1115,7 +1115,7 @@ function confirmReceipt(p) {
     Object.assign(tx, main, { date: tx.date, account_id: tx.account_id, reviewed: true });
     if (rows.length || Math.abs(main.amount - bankAmt(tx)) > 0.004) tx.split = true;
     rows.forEach(r => { const c = { id: nextTxId(), ...r, date: tx.date, account_id: tx.account_id, split_of: tx.id }; if (tx.status) c.status = tx.status; DB.transactions.push(c); });
-  } else rows.forEach(r => DB.transactions.push({ id: nextTxId(), ...r }));
+  } else rows.forEach(r => DB.transactions.push({ id: nextTxId(), ...r, ...(p.link?.order ? { order: p.link.order } : {}) }));
   for (const it of p.items) {
     const key = normName(it.name); if (!key) continue;
     const r = DB.receipt_rules.find(x => x.item_key === key && x.category_id === it.category_id);
@@ -2000,6 +2000,29 @@ function mailInfo(it) {
     .sort((a, b) => (sameAmt(b.total, it.amount) - sameAmt(a.total, it.amount)) || (b.total_sure - a.total_sure) || Math.abs(dayDiff(a.date, it.date)) - Math.abs(dayDiff(b.date, it.date)))[0];
   return ml ? { kind: "mail", id: ml.id, label: ml.merchant, text: ml.subject } : null;
 }
+// Amazon-Bestellungen der letzten 30 Tage, zu denen die ING noch nichts gebucht hat und die noch nicht vorab gebucht sind
+function openOrders() {
+  const m = Inbox.data?.mail, since = bankSince(); if (!m || !since) return [];
+  const bank = Inbox.data.items || [], x = new Date(); x.setDate(x.getDate() - 30);
+  const from = `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  return (m.orders || []).filter(o => o.date >= since && o.date >= from && o.shipments?.length && !ackHas(o.id, "receipt_done") && !ackHas(o.id, "mail_done") && !DB.transactions.some(t => t.order === o.order)
+    && !bank.some(b => orderNo(b.purpose) === o.order || (sameAmt(b.amount, o.total) && dayDiff(o.date, b.date) >= -3 && dayDiff(o.date, b.date) <= 21)));
+}
+// Bestellung als Beleg-Entwurf: Artikel als Positionen, Rabatt/Versand als eigene Zeile, damit die Summe stimmt
+function openOrder(r) {
+  const o = (Inbox.data?.mail?.orders || []).find(x => x.id === r.id); if (!o) return;
+  const learned = learnedMap(), total = r2(Math.abs(o.total)), other = (catByName("Sonstiges") || DB.categories[0]).id;
+  const row = (name, qty, net, c) => ({ name, quantity: qty, discount: 0, net, amount: net, category_id: c ? c.id : other, source: c ? c.source : "default", deposit: false });
+  const items = o.shipments.flat().filter(i => i.price != null).map(i => {
+    const k = classifyItem(i.name, learned), c = catByName(k.category);
+    return row(i.name, i.qty || 1, r2(i.price * (i.qty || 1)), c && k.source !== "default" ? { id: c.id, source: k.source } : null);
+  });
+  if (!items.length) items.push(row("Amazon-Bestellung", 1, total, null));
+  const diff = r2(total - sum(items.map(i => i.net)));
+  if (Math.abs(diff) > 0.004) items.push({ ...items[0], name: diff < 0 ? "Rabatt / Gutschein" : "Versand / Sonstiges", quantity: 1, net: diff, amount: diff });
+  const prev = DB.transactions.filter(t => t.bank && GENERIC_KEYS.has(t.bank.key) && /amzn|amazon/i.test(t.bank.key)).sort((a, b) => b.date.localeCompare(a.date))[0];
+  receiptDialog({ name: "Amazon-Bestellung " + o.order }, { merchant: "Amazon", date: o.date, total, items, warnings: [] }, "", { receiptId: r.id, order: o.order, acc: prev?.account_id });
+}
 // Bestellungen, Rechnungen und PayPal-Zahlungen, zu denen die ING noch nichts gebucht hat
 function waitingMail() {
   const m = Inbox.data?.mail; if (!m) return [];
@@ -2008,6 +2031,7 @@ function waitingMail() {
   const hit = (amt, date) => bank.some(b => sameAmt(b.amount, amt) && dayDiff(date, b.date) >= -3 && dayDiff(date, b.date) <= 21);
   const out = [];
   for (const o of (m.orders || []).filter(fresh)) {
+    if (DB.transactions.some(t => t.order === o.order) || Inbox.receipts.some(r => r.id === o.id)) continue; // vorab gebucht oder unter "Belege zuordnen"
     const paid = bank.filter(b => orderNo(b.purpose) === o.order);
     if (paid.some(b => sameAmt(b.amount, o.total)) || hit(o.total, o.date)) continue;
     const open = o.shipments.filter(s => !paid.some(b => sameAmt(b.amount, itemsSum(s))) && !hit(itemsSum(s), o.date));
@@ -2047,6 +2071,8 @@ function processInbox() {
   for (const r of d.mail?.receipts || []) { const k = r.gm_id || r.id; byMail.set(k, [...(byMail.get(k) || []), r]); }
   Inbox.receipts = [...byMail.values()].map(g => ({ ...(g.find(x => /receipt|quittung|beleg|ebon|kassenbon/i.test(x.file)) || g[0]), ids: g.map(x => x.id), pdfs: g.length }))
     .filter(r => !r.ids.some(i => ackHas(i, "receipt_done")));
+  // Amazon-Bestellungen (Mail ohne PDF) wie Belege vorab buchen; die ING-Buchung wird später über die Bestellnummer verknüpft
+  Inbox.receipts.push(...openOrders().map(o => ({ id: o.id, kind: "order", order: o.order, subject: "Amazon-Bestellung " + o.order, from: "Amazon", date: o.date, amount: -Math.abs(o.total), text: o.shipments.flat().map(i => shortItem(i.name)).join(" · "), ids: [o.id], pdfs: 0 })));
   const back2 = DB.bank_ack.filter(a => a.kind === "receipt_restore" && Inbox.receipts.some(r => r.id === a.id));
   if (back2.length) { DB.bank_ack = DB.bank_ack.filter(a => !back2.includes(a)); Store.dirty.add("bank_ack"); }
   const back = DB.transactions.filter(t => t.auto === "rule" && t.bank && GENERIC_KEYS.has(t.bank.key) && !t.split);
@@ -2078,6 +2104,18 @@ function processInbox() {
     // von Hand erfasst (z. B. vor dem Stichtag oder direkt nach dem Einkauf)
     // Vorgebuchte Wiederkehrende (z. B. Handyrechnung geplant am 10., abgebucht am 16.) dürfen weiter auseinanderliegen
     const free = !ackHas(it.id, "nolink"); // "Verknüpfung lösen": nicht wieder automatisch verknüpfen oder buchen
+    // vorab gebuchte Amazon-Bestellung: über die Bestellnummer verknüpfen; weitere Teilabbuchungen hängen an derselben Buchung
+    const ono = free && it.amount < 0 ? orderNo(it.purpose) : null, pre = ono ? DB.transactions.filter(x => x.order === ono) : [];
+    if (pre.length) {
+      const main = pre.find(x => x.ext_id);
+      if (main) { if (!(main.bank_more || []).includes(it.id)) { (main.bank_more ||= []).push(it.id); changed = true; } continue; }
+      pre.sort((a, b) => a.amount - b.amount);
+      const m0 = pre[0];
+      for (const x of pre.slice(1)) Object.assign(x, { split_of: m0.id, date: it.date, account_id: accId });
+      linkBank(m0, it); Object.assign(m0, { via: "link", booked_at: new Date().toISOString(), date: it.date, account_id: accId });
+      if (pre.length > 1 || Math.abs(m0.amount - it.amount) > 0.004) m0.split = true;
+      byExt.set(it.id, m0); changed = true; continue;
+    }
     t = !free ? null : DB.transactions.filter(x => !x.ext_id && !x.split_of && x.account_id === accId && Math.abs(x.amount - it.amount) < 0.005 && nearDate(x.date, it.date, x.recurring_id ? 10 : 3))
       .sort((a, b) => Math.abs(dayDiff(a.date, it.date)) - Math.abs(dayDiff(b.date, it.date)))[0];
     if (t) {
@@ -2264,6 +2302,7 @@ function senderName(from) {
 const ackSiblings = r => (r?.ids || []).filter(i => i !== r.id).forEach(i => { if (!ackHas(i, "receipt_done")) DB.bank_ack.push({ id: i, kind: "receipt_done", at: todayStr(), of: r.id }); });
 async function openInboxReceipt(rid) {
   const r = Inbox.receipts.find(x => x.id === rid); if (!r) return;
+  if (r.kind === "order") return openOrder(r);
   openDialog(`<div class="dlg"><h2>Beleg wird gelesen…</h2><p class="sub" style="margin:0">${esc(r.subject || r.file)}</p></div>`);
   try {
     const file = await inboxFile(r.file, r.folder), draft = await readReceipt(file, senderName(r.from)), inv = draft.invoice;
@@ -2412,8 +2451,10 @@ PAGES.inbox = function () {
     body += `<div class="panel">${stepH(++n, "Umsätze zuordnen", "Optional Tags setzen (z. B. #Urlaub, #Weihnachten), dann Kategorie wählen: das bucht den Umsatz. Bei bekannter Gegenseite reicht ein Klick auf den Vorschlag.", Inbox.queue.length)}
       ${groups.map(([a, vs]) => (a ? `<div class="grp">${accPill(a)} <span class="faint">· ${vs.length} offen · ${seur(r2(sum(vs.map(v => v.amount))))}</span></div>` : "") + vs.map(qRow).join("")).join("")}</div>`;
   }
-  if (Inbox.receipts.length) body += `<div class="panel">${stepH(++n, "Belege zuordnen", "Kassenbons werden nach Kategorien aufgeteilt, Rechnungen mit dem Endbetrag der passenden Bankbuchung zugeordnet. Nichts zu buchen? Verwerfen.", Inbox.receipts.length)}
-    ${Inbox.receipts.map(r => `<div class="bq"><div class="bqh"><div class="bqm"><b>${esc(r.subject || r.file)}</b><small>${dFmt(r.date)} · ${esc(senderName(r.from) || r.from || "")}${r.pdfs > 1 ? ` · ${r.pdfs} PDFs` : ""}</small></div>
+  if (Inbox.receipts.length) body += `<div class="panel">${stepH(++n, "Belege zuordnen", "Kassenbons werden nach Kategorien aufgeteilt, Rechnungen mit dem Endbetrag der passenden Bankbuchung zugeordnet, Amazon-Bestellungen vorab gebucht und später mit der Abbuchung verknüpft. Nichts zu buchen? Verwerfen.", Inbox.receipts.length)}
+    ${Inbox.receipts.map(r => r.kind === "order" ? `<div class="bq"><div class="bqh"><div class="bqm"><b>${esc(r.subject)}</b><small>${dFmt(r.date)} · ${esc(r.text.slice(0, 140))}</small><small class="minfo">${ic("box", 13)}Noch nicht von der ING gebucht. Jetzt buchen, die Abbuchung wird später verknüpft.</small></div><div class="bqa neg">${seur(r.amount)}</div>
+      <div style="display:flex;gap:4px;align-items:center"><button class="btn sm primary" data-act="inboxreceipt" data-v="${esc(r.id)}">${ic("box", 14)}Buchen</button><button class="lnk" data-act="receiptdone" data-v="${esc(r.id)}" title="Nicht vorab buchen: kommt dann normal mit der ING-Buchung. Lässt sich unter „Verworfen“ zurückholen.">Verwerfen</button></div></div></div>`
+      : `<div class="bq"><div class="bqh"><div class="bqm"><b>${esc(r.subject || r.file)}</b><small>${dFmt(r.date)} · ${esc(senderName(r.from) || r.from || "")}${r.pdfs > 1 ? ` · ${r.pdfs} PDFs` : ""}</small></div>
       <div style="display:flex;gap:4px;align-items:center"><button class="btn sm primary" data-act="inboxreceipt" data-v="${esc(r.id)}">${ic("receipt", 14)}Zuordnen</button><button class="lnk" data-act="receiptdone" data-v="${esc(r.id)}" title="Kein Beleg für eine Buchung. Lässt sich unter „Verworfen“ zurückholen.">Verwerfen</button></div></div></div>`).join("")}</div>`;
   if (Inbox.queue.length && Inbox.receipts.length) body = body.slice(0, stepsAt) + `<div class="steps">${body.slice(stepsAt)}</div>`;
   if (Inbox.orphans.length) body += `<div class="panel">${stepH(++n, "Vorgemerkt, aber nie gebucht", "Die Bank führt diese Umsätze nicht mehr (z. B. storniert oder mit anderem Betrag gebucht). Löschen oder behalten?", Inbox.orphans.length)}
