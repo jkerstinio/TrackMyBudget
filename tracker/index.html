@@ -805,7 +805,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.15-2";
+const APP_VERSION = "2026.12.19-1";
 const Update = {
   latest: null,
   async check() {
@@ -982,8 +982,19 @@ function resolveTags(names) {
   return names.map(n => { let tg = DB.tags.find(x => x.name.toLowerCase() === n.toLowerCase()); if (!tg) { tg = { id: nextId(DB.tags), name: n }; DB.tags.push(tg); Store.dirty.add("tags"); } return tg; });
 }
 function openDialog(html, wide, onMount) { const d = $("#dlg"); d.className = wide ? "wide" : ""; d.innerHTML = html; d.showModal(); onMount?.(d); return d; }
-const closeDialog = () => $("#dlg").close();
+// Für Bearbeiten/Aufteilen/Beleg wird ein neuer Umsatz vorab gebucht; ohne Speichern geht er zurück in "Neue Umsätze"
+let Prov = null;
+const provBook = tx => (Prov = tx || null, tx), provKeep = () => { Prov = null; };
+function provUndo() {
+  const t = Prov; Prov = null; if (!t || !DB.transactions.includes(t)) return;
+  DB.transactions = DB.transactions.filter(x => x !== t && x.split_of !== t.id);
+  DB.bank_ack = DB.bank_ack.filter(a => !(a.kind === "paypal_used" && a.for === t.ext_id));
+  processInbox(); Store.touch("transactions", "bank_ack");
+}
+const closeDialog = () => { $("#dlg").close(); provUndo(); };
 $("#dlg").addEventListener("mousedown", e => { if (e.target === e.currentTarget) closeDialog(); });
+$("#dlg").addEventListener("cancel", provUndo); // Esc
+$("#dlg").addEventListener("close", () => { if (!$("#dlg").open) provUndo(); });
 
 function txDialog(t) {
   const isNew = !t, lastAcc = Number(localStorage.getItem("tmb-last-acc")) || DB.accounts[0].id;
@@ -1027,7 +1038,7 @@ function txDialog(t) {
       if (t?.bank?.key && !t.split && !t.split_of && !t.recurring_id) { upsertRule(t.bank.key, { category_id: st.cat, description: baseDesc(rec.description), tag_ids: rec.tag_ids, ignore: false }); t.reviewed = true; Store.dirty.add("bank_rules"); }
       DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
       try { localStorage.setItem("tmb-last-acc", st.acc); } catch { }
-      closeDialog(); Store.touch("transactions", "tags"); toast("Gespeichert");
+      provKeep(); closeDialog(); Store.touch("transactions", "tags"); toast("Gespeichert");
     };
     $("[name=amount]", d).focus();
   });
@@ -1089,7 +1100,7 @@ function receiptDialog(file, draft, info, link) {
       confirmReceipt({ merchant: f.get("merchant").trim(), date: f.get("date"), account_id: accId, tags: st.tags, items: st.kept.map(i => ({ name: draft.items[i].name, quantity: draft.items[i].quantity, amount: r2(val(i)), category_id: st.cat[i] })), link });
       if (link?.receiptId) { ackAdd(link.receiptId, "receipt_done"); ackSiblings(Inbox.receipts.find(x => x.id === link.receiptId)); processInbox(); Store.touch("bank_ack"); }
       try { localStorage.setItem("tmb-last-acc", accId); } catch { }
-      receiptQueue.shift(); closeDialog(); toast("Beleg gebucht"); if (receiptQueue.length) setTimeout(nextReceipt, 150);
+      receiptQueue.shift(); provKeep(); closeDialog(); toast("Beleg gebucht"); if (receiptQueue.length) setTimeout(nextReceipt, 150);
     };
   });
 }
@@ -2223,7 +2234,7 @@ function splitDialog(t) {
       const pfandTag = rows.some(r => r.pfand) ? resolveTags(["Pfand"])[0] : null;
       for (const r of more) { const c = { id: nextTxId(), date: t.date, description: r.desc.trim() || cat(r.cat)?.name || "Teilbuchung", amount: val(r), note: null, category_id: r.cat, account_id: t.account_id, recurring_id: null, tag_ids: [...new Set([...t.tag_ids, ...(r.pfand && pfandTag ? [pfandTag.id] : [])])], split_of: t.id }; c.description = withTags(c.description, c.tag_ids.map(tagName).filter(Boolean)); if (t.status) c.status = t.status; DB.transactions.push(c); }
       DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
-      closeDialog(); Store.touch("transactions", "tags"); toast(more.length ? `In ${rows.length} Buchungen aufgeteilt` : "Gespeichert");
+      provKeep(); closeDialog(); Store.touch("transactions", "tags"); toast(more.length ? `In ${rows.length} Buchungen aufgeteilt` : "Gespeichert");
     };
   });
 }
@@ -2331,7 +2342,7 @@ async function openInboxReceipt(rid) {
     }
     // Rechnung ohne gelernte Kategorie: "Sonstiges" statt "Lebensmittel" vorschlagen, als unsicher markiert
     if (inv && draft.items[0].source === "default") draft.items[0].category_id = (catByName("Sonstiges") || cat(draft.items[0].category_id)).id;
-    if (q) tx = bookQueued(q.id, inv ? q.suggest || draft.items[0].category_id : (catByName("Lebensmittel") || DB.categories[0]).id, false);
+    if (q) tx = provBook(bookQueued(q.id, inv ? q.suggest || draft.items[0].category_id : (catByName("Lebensmittel") || DB.categories[0]).id, false));
     if (inv && tx?.category_id && (!q || q.suggest)) draft.items.forEach(i => { i.category_id = tx.category_id; i.source = "rule"; });
     receiptDialog(file, draft, "", { tx, receiptId: r.id });
   } catch (e) { openDialog(`<div class="dlg"><h2>Beleg nicht lesbar</h2><div class="errbox">${esc(e.message)}</div><div class="actions"><button class="btn" data-act="receiptdone" data-v="${esc(rid)}">Beleg verwerfen</button><button class="btn primary" data-act="closedlg">OK</button></div></div>`); }
@@ -2513,7 +2524,7 @@ document.addEventListener("click", async e => {
       case "qtagadd": qtagAdd(el.dataset.k, v); break;
       case "qtagrm": qtagChange(el.dataset.k, l => l.filter(t => t !== v)); break;
       case "bankignore": ignoreQueued(v); toast("Ignoriert"); break;
-      case "bankedit": { const q = Inbox.queue.find(x => x.id === v); if (!q) break; const c = q.amount > 0 ? catByName("Einnahmen") : DB.categories.find(c => !["Einnahmen", "Depot", "Investieren"].includes(c.name)); const tx = bookQueued(v, (c || DB.categories[0]).id, false); if (tx) txDialog(tx); break; }
+      case "bankedit": { const q = Inbox.queue.find(x => x.id === v); if (!q) break; const c = q.amount > 0 ? catByName("Einnahmen") : DB.categories.find(c => !["Einnahmen", "Depot", "Investieren"].includes(c.name)); const tx = provBook(bookQueued(v, (c || DB.categories[0]).id, false)); if (tx) txDialog(tx); break; }
       case "inboxreceipt": openInboxReceipt(v); break;
       case "receiptdone": { const r = Inbox.receipts.find(x => x.id === v); ackSiblings(r); discard(v, "receipt_done", r ? { title: r.subject || r.file, from: r.from, date: r.date, gm_id: r.gm_id } : {}); closeDialog(); break; }
       case "maildone": { const w = waitingMail().find(x => x.id === v); discard(v, "mail_done", w ? { title: w.title, from: w.kind, date: w.date, amount: w.amount } : {}); break; }
@@ -2530,7 +2541,7 @@ document.addEventListener("click", async e => {
       case "orphankeep": { const t = DB.transactions.find(x => x.id === id); if (t) { delete t.status; delete t.ext_id; processInbox(); Store.touch("transactions"); } break; }
       case "bsrc": S.bsrc = v; saveUI(); render(); break;
       case "splittx": splitDialog(DB.transactions.find(x => x.id === id)); break;
-      case "banksplit": { const q = Inbox.queue.find(x => x.id === v); if (!q) break; const c = cat(q.suggest) || (q.amount > 0 ? catByName("Einnahmen") : catByName("Lebensmittel")) || DB.categories[0]; const tx = bookQueued(v, c.id, false); if (tx) splitDialog(tx); break; }
+      case "banksplit": { const q = Inbox.queue.find(x => x.id === v); if (!q) break; const c = cat(q.suggest) || (q.amount > 0 ? catByName("Einnahmen") : catByName("Lebensmittel")) || DB.categories[0]; const tx = provBook(bookQueued(v, c.id, false)); if (tx) splitDialog(tx); break; }
       case "bankundo": { const t = DB.transactions.find(x => x.id === id); if (!t) break; if (t.recurring_id && t.auto === "recurring") { const r = DB.recurring.find(x => x.id === t.recurring_id); if (r) r.next_due_date = t.date; }
         DB.transactions = DB.transactions.filter(x => x !== t); Store.touch("transactions", "recurring"); processInbox(); render(); toast("Zurück in Neue Umsätze"); break; }
       case "bankunlink": {
