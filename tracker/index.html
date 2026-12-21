@@ -95,7 +95,7 @@ input[type=range]{padding:0;accent-color:var(--accent)}
 .tagc.sug{border:1.5px dashed oklch(var(--ctx) calc(.12*var(--k,1)) var(--h,260));color:oklch(var(--ctx) calc(.13*var(--k,1)) var(--h,260));background:none;cursor:pointer;padding:5px 11px;font-size:12px}
 .qtags{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 0}.qtags .qth{color:var(--text-faint);display:flex}
 .tagc.sm{padding:2px 9px;font-size:12px;border-width:1px}.tagc.big.sm button{margin-left:1px}
-.qtin{border:1px dashed var(--border);border-radius:99px;padding:3px 11px;font-size:12.5px;background:none;width:150px;color:var(--text)}.qtin:focus{border-style:solid;border-color:var(--accent);outline:none}
+.qtin,.sptin{border:1px dashed var(--border);border-radius:99px;padding:3px 11px;font-size:12.5px;background:none;width:150px;color:var(--text)}.qtin:focus,.sptin:focus{border-style:solid;border-color:var(--accent);outline:none}
 td .qtags{margin-top:5px}td .qtin{width:120px}
 .tagrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .tagrow input{border:1.5px dashed var(--border);border-radius:99px;padding:6px 14px;font-size:13px;background:none;min-width:150px;flex:1}
@@ -222,7 +222,8 @@ dialog::backdrop{background:rgba(20,20,25,.45)}
 @media (max-width:640px){.wrow .wt{white-space:normal}.bqc .or{width:100%}}
 .ri.sp{grid-template-columns:84px 1fr 170px 110px 34px}.ri.sp .seg{padding:2px;gap:2px}.ri.sp .seg button{padding:5px 0;min-width:36px;font-size:16px;font-weight:800;color:var(--text-muted)}.ri.sp .seg button.on[data-k=exp]{background:var(--negative-soft);color:var(--negative)}.ri.sp .seg button.on[data-k=inc]{background:var(--positive-soft);color:var(--positive)}
 .rsum.ok{background:var(--positive-soft);color:var(--positive)}
-@media (max-width:700px){.ri.sp{grid-template-columns:70px 1fr 100px 34px}.ri.sp select{grid-column:1/-1;order:9}}
+.sptags{padding:0 10px 8px 102px}.sptags .sptin{width:130px}
+@media (max-width:700px){.sptags{padding-left:10px}.ri.sp{grid-template-columns:70px 1fr 100px 34px}.ri.sp select{grid-column:1/-1;order:9}}
 .calcprev{font-size:12.5px;color:var(--text-muted);min-height:18px;font-weight:600}.calcprev b{font-size:14px}.calcprev.pos b{color:var(--positive)}.calcprev.neg b{color:var(--negative)}.calcprev.err{color:var(--negative)}
 .empty{color:var(--text-faint);padding:20px 0;text-align:center}
 code{background:var(--bg);padding:1px 6px;border-radius:5px;font-size:12.5px}
@@ -805,7 +806,7 @@ function dueCount() { const t = todayStr(); return DB.recurring.filter(r => r.ne
 let gfOpen = null;
 // Version: bei jeder Änderung hochzählen (Datum + laufende Nummer des Tages).
 // Der Tracker liest die veröffentlichte Seite neu und zeigt "Neue Version – neu laden", wenn sie sich unterscheidet.
-const APP_VERSION = "2026.12.19-1";
+const APP_VERSION = "2026.12.21-2";
 const Update = {
   latest: null,
   async check() {
@@ -1098,7 +1099,11 @@ function receiptDialog(file, draft, info, link) {
       const f = new FormData(ev.target), accId = Number(f.get("account")); if (!accId) { $("#rerr", d).innerHTML = `<div class="errbox">Bitte ein Konto wählen.</div>`; return; }
       const rest = $("#tagBox input", d)?.value.trim(); if (rest) st.tags.push(rest.replace(/^#/, ""));
       confirmReceipt({ merchant: f.get("merchant").trim(), date: f.get("date"), account_id: accId, tags: st.tags, items: st.kept.map(i => ({ name: draft.items[i].name, quantity: draft.items[i].quantity, amount: r2(val(i)), category_id: st.cat[i] })), link });
-      if (link?.receiptId) { ackAdd(link.receiptId, "receipt_done"); ackSiblings(Inbox.receipts.find(x => x.id === link.receiptId)); processInbox(); Store.touch("bank_ack"); }
+      if (link?.receiptId) {
+        const rr = Inbox.receipts.find(x => x.id === link.receiptId); ackAdd(link.receiptId, "receipt_done"); ackSiblings(rr);
+        const a = rr?.gm_id && DB.bank_ack.find(x => x.id === link.receiptId && x.kind === "receipt_done"); if (a) a.gm_id = rr.gm_id;
+        processInbox(); Store.touch("bank_ack"); MailSync.flush();
+      }
       try { localStorage.setItem("tmb-last-acc", accId); } catch { }
       receiptQueue.shift(); provKeep(); closeDialog(); toast("Beleg gebucht"); if (receiptQueue.length) setTimeout(nextReceipt, 150);
     };
@@ -1754,9 +1759,10 @@ const bankAmt = t => t.bank?.amount ?? t.amount;
 const GENERIC_KEYS = new Set(["paypal", "amazon", "amzn"]);
 
 /* ============================ Gmail im Tracker ============================ */
-// Liest Belege (PDF), PayPal-Zahlungen, Amazon-Bestellungen und Mails mit Euro-Beträgen direkt über die Gmail-API (nur lesend).
+// Liest Belege (PDF), PayPal-Zahlungen, Amazon-Bestellungen und Mails mit Euro-Beträgen direkt über die Gmail-API.
+// Geschrieben wird nur das Label TMB/erledigt an zugeordneten oder verworfenen Belegen.
 // Ergebnis liegt in Drive: mail_inbox.json, PDFs im Unterordner "mailbelege" (der Sammler gleicht nur "receipts" ab).
-const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly", MAIL_DAYS = 40;
+const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify", MAIL_DAYS = 40, DONE_LABEL = "TMB/erledigt";
 const MAIL_Q = {
   receipts: "has:attachment filename:pdf -category:promotions -category:social -in:chats -label:TMB-erledigt -(from:me -to:me) {rechnung invoice beleg quittung ebon kassenbon receipt bestellung label:TMB-Belege from:rewe (from:me to:me)}",
   paypal: "from:service@paypal.de",
@@ -1834,13 +1840,44 @@ async function pool(list, n, fn) { let i = 0; await Promise.all(Array.from({ len
 const MailSync = {
   data: null, ver: null, running: false, lastTry: 0,
   on() { try { return localStorage.getItem("tmb-gmail") === "1"; } catch { return false; } },
-  granted: () => (Drive.scopes || "").includes("gmail.readonly"),
-  async api(path) {
+  granted: () => /gmail\.(readonly|modify)/.test(Drive.scopes || ""),
+  canMark: () => (Drive.scopes || "").includes("gmail.modify"),
+  async api(path, opt = {}) {
     if (!Drive.valid()) throw Object.assign(new Error("Google-Anmeldung abgelaufen"), { auth: true });
-    const r = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/" + path, { headers: { Authorization: "Bearer " + Drive.token } });
+    const r = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/" + path, { method: opt.method || "GET", headers: { Authorization: "Bearer " + Drive.token, ...(opt.body ? { "Content-Type": "application/json" } : {}) }, ...(opt.body ? { body: JSON.stringify(opt.body) } : {}) });
     if (r.status === 401) { Drive.token = null; throw Object.assign(new Error("Google-Anmeldung abgelaufen"), { auth: true }); }
     if (!r.ok) { const t = await r.text(); throw new Error(/has not been used|is disabled|SERVICE_DISABLED/i.test(t) ? "Die Gmail-API ist im Google-Cloud-Projekt nicht aktiviert" : /insufficient|scope/i.test(t) ? "Gmail-Zugriff nicht freigegeben – unter Einstellungen „Gmail verbinden“" : "Gmail " + r.status + ": " + t.slice(0, 140)); }
-    return r.json();
+    const t = await r.text(); return t ? JSON.parse(t) : {};
+  },
+  // Label TMB/erledigt: in Gmail sichtbar, und die Belegsuche (-label:TMB-erledigt) überspringt die Mail
+  labelId: null,
+  marked: new Set((() => { try { return JSON.parse(localStorage.getItem("tmb-gmarked") || "[]"); } catch { return []; } })()),
+  async doneLabel() {
+    if (this.labelId) return this.labelId;
+    const l = ((await this.api("labels")).labels || []).find(x => x.name === DONE_LABEL);
+    return this.labelId = l ? l.id : (await this.api("labels", { method: "POST", body: { name: DONE_LABEL, labelListVisibility: "labelShow", messageListVisibility: "show" } })).id;
+  },
+  async mark(gids, on = true) {
+    gids = [...new Set(gids.filter(Boolean))];
+    if (!gids.length || !this.canMark() || !Drive.valid()) return;
+    const label = await this.doneLabel();
+    await pool(gids, 4, async g => {
+      try { await this.api(`messages/${BigInt(g).toString(16)}/modify`, { method: "POST", body: { [on ? "addLabelIds" : "removeLabelIds"]: [label] } }); }
+      catch (e) { if (e.auth || /Freigabe|scope/i.test(e.message)) throw e; if (!/ 404/.test(e.message)) return; } // gelöschte Mail: nichts zu tun
+      on ? this.marked.add(g) : this.marked.delete(g);
+    });
+    try { localStorage.setItem("tmb-gmarked", JSON.stringify([...this.marked].slice(-500))); } catch { }
+  },
+  // erledigte Belege (zugeordnet oder verworfen) markieren, wiederhergestellte freigeben
+  async flush(receipts = this.data?.receipts || []) {
+    if (!this.on() || !this.canMark() || !Drive.valid()) return;
+    const cut = new Date(); cut.setDate(cut.getDate() - 60); const since = `${cut.getFullYear()}-${pad(cut.getMonth() + 1)}-${pad(cut.getDate())}`;
+    const done = receipts.filter(r => ackHas(r.id, "receipt_done")).map(r => r.gm_id)
+      .concat(DB.bank_ack.filter(a => a.kind === "receipt_done" && a.gm_id && a.at >= since).map(a => a.gm_id));
+    try {
+      await this.mark(done.filter(g => !this.marked.has(g)), true);
+      await this.mark(DB.bank_ack.filter(a => a.kind === "receipt_restore" && a.gm_id).map(a => a.gm_id), false);
+    } catch (e) { console.warn("Gmail-Markierung:", e.message); }
   },
   async ids(q) { const out = []; let pt = ""; do { const r = await this.api("messages?" + new URLSearchParams({ q: q + " newer_than:" + MAIL_DAYS + "d", maxResults: 200, ...(pt ? { pageToken: pt } : {}) })); out.push(...(r.messages || []).map(m => m.id)); pt = r.nextPageToken; } while (pt && out.length < 1000); return out; },
   async load() { const f = Drive.files["mail_inbox.json"]; if (!f) { this.data = null; return; } if (this.data && this.ver === Drive.sig(f)) return; this.data = JSON.parse(await Drive.read("mail_inbox.json")); this.ver = Drive.sig(f); },
@@ -1864,6 +1901,7 @@ const MailSync = {
     const n = { receipts: 0, paypal: 0, orders: 0, mails: 0 };
     try {
       // Belege: erledigte aus Drive löschen, neue PDFs hochladen
+      await this.flush(d.receipts);
       const folder = await Drive.folder("mailbelege"), done = d.receipts.filter(r => ackHas(r.id, "receipt_done"));
       if (done.length) { const inDrive = await Drive.list(`'${folder}' in parents`); for (const r of done) { const f = inDrive.find(x => x.name === r.file); if (f) try { await Drive.api("files/" + f.id, { method: "DELETE" }); } catch { } } }
       d.receipts = d.receipts.filter(r => !done.includes(r));
@@ -2173,19 +2211,24 @@ function splitDialog(t) {
   const target = bankAmt(t), kids = DB.transactions.filter(x => x.split_of === t.id);
   // Pfand-Position: immer Kategorie Getränke und Tag "Pfand", egal ob bezahlt (−) oder zurückgegeben (+)
   const isPfand = s => /pfand|leergut/i.test(s || ""), pfandCat = (catByName("Getränke") || cat(t.category_id)).id;
-  const rows = [t, ...kids].map(x => ({ cat: x.category_id, amt: fmtNum(Math.abs(x.amount)), inc: x.amount > 0, desc: x === t && !kids.length ? "" : baseDesc(x.description), pfand: x !== t && (isPfand(baseDesc(x.description)) || x.tag_ids.some(i => tagName(i) === "Pfand")) }));
-  rows[0].auto = !kids.length;
+  // Tags je Position; neue Positionen erben die Tags der Originalbuchung (z. B. Händler-Tag #Aldi)
+  // ohne eigene Tags: Händler-Tag, der bei dieser Gegenseite meistens dran ist (mind. 2× und in der Hälfte der Buchungen)
+  const merchantTag = () => { if (!t.bank?.key) return []; const same = DB.transactions.filter(x => x.bank?.key === t.bank.key && !x.split_of), n = {}; for (const x of same) for (const i of x.tag_ids) n[i] = (n[i] || 0) + 1;
+    const top = Object.keys(n).map(Number).sort((a, b) => n[b] - n[a])[0]; return top && n[top] >= 2 && n[top] * 2 >= same.length ? [tagName(top)] : []; };
+  const own = t.tag_ids.map(tagName).filter(Boolean), baseTags = [...new Set(own.length ? own : merchantTag())].filter(n => n && n !== "Pfand");
+  const rows = [t, ...kids].map(x => ({ cat: x.category_id, amt: fmtNum(Math.abs(x.amount)), inc: x.amount > 0, desc: x === t && !kids.length ? "" : baseDesc(x.description), tags: x.tag_ids.map(tagName).filter(Boolean), pfand: x !== t && (isPfand(baseDesc(x.description)) || x.tag_ids.some(i => tagName(i) === "Pfand")) }));
+  rows[0].auto = !kids.length; if (!rows[0].tags.length) rows[0].tags = [...baseTags];
   if (!kids.length) { rows[0].amt = fmtNum(Math.abs(target)); rows[0].inc = target > 0; }
   // Amazon: Artikel aus der Bestellmail als Positionen vorschlagen (erste Position fängt Versand/Rabatt als Rest auf)
   const info = !kids.length && t.bank ? mailInfo({ purpose: t.bank.purpose, amount: target, date: t.date }) : null;
   if (info?.kind === "amazon" && info.items.length > 1) {
-    rows.splice(0, 1, ...info.items.map((i, n) => ({ cat: t.category_id, amt: fmtNum((i.price || 0) * (i.qty || 1)), inc: false, desc: (i.qty > 1 ? i.qty + "× " : "") + shortItem(i.name), auto: n === 0 })));
+    rows.splice(0, 1, ...info.items.map((i, n) => ({ cat: t.category_id, amt: fmtNum((i.price || 0) * (i.qty || 1)), inc: false, desc: (i.qty > 1 ? i.qty + "× " : "") + shortItem(i.name), tags: n === 0 ? rows[0].tags : [...baseTags], auto: n === 0 })));
     rows[0].amt = fmtNum(Math.abs(r2(target - sum(rows.slice(1).map(r => -parseAmount(r.amt))))));
   }
   const einn = catByName("Einnahmen");
   openDialog(`<form class="dlg" id="spf"><h2>Buchung aufteilen</h2><p class="sub" style="margin:2px 0 0"><b>${esc(baseDesc(t.description))}</b> · ${dFmt(t.date)} · ${esc(acc(t.account_id)?.name)} · laut Bank <b>${seur(target)}</b></p>
     <p class="sub" style="margin:0">Weitere Positionen eintragen, die erste rechnet sich automatisch als Rest. „+“ steht für Einnahmen. Pfand kommt immer zu Getränke mit dem Tag #Pfand (− bezahlt, + zurückgegeben). Rechnen geht auch (12,50+3).</p>
-    <div class="ritems" id="sprows"></div>
+    <div class="ritems" id="sprows"></div><datalist id="alltags">${tagsByUsage().map(x => `<option value="${esc(x.name)}">`).join("")}</datalist>
     <p style="display:flex;gap:8px"><button type="button" class="btn sm" id="spadd">${ic("plus", 14, 2.2)}Position hinzufügen</button><button type="button" class="btn sm ghost" id="sppfand">${ic("plus", 14, 2.2)}Pfand</button></p>
     <div class="rsum" id="spsum"></div>
     <div class="actions"><button type="button" class="btn" data-act="closedlg">Abbrechen</button><button class="btn primary" id="spsave">Speichern</button></div></form>`, true, d => {
@@ -2202,25 +2245,36 @@ function splitDialog(t) {
       $("#sprows", d).innerHTML = rows.map((r, i) => `<div class="ri sp" data-i="${i}"><div class="seg"><button type="button" data-k="exp" class="${r.inc ? "" : "on"}" title="Ausgabe">−</button><button type="button" data-k="inc" class="${r.inc ? "on" : ""}" title="Einnahme">+</button></div>
         <input data-k="desc" value="${esc(r.desc)}" placeholder="${i === 0 ? esc(baseDesc(t.description)) : "Beschreibung (optional)"}">
         <select data-k="cat">${DB.categories.map(c => `<option value="${c.id}"${c.id === r.cat ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
-        <input data-k="amt" value="${esc(r.amt)}" inputmode="decimal" style="text-align:right" title="${i === 0 && r.auto ? "Rest, rechnet sich automatisch" : ""}" placeholder="0,00"><button type="button" class="btn ghost sm" data-k="del" ${rows.length < 2 ? "disabled" : ""} title="Position entfernen">${ic("x", 14)}</button></div>`).join("");
+        <input data-k="amt" value="${esc(r.amt)}" inputmode="decimal" style="text-align:right" title="${i === 0 && r.auto ? "Rest, rechnet sich automatisch" : ""}" placeholder="0,00"><button type="button" class="btn ghost sm" data-k="del" ${rows.length < 2 ? "disabled" : ""} title="Position entfernen">${ic("x", 14)}</button></div>${tagRow(r, i)}`).join("");
       stats();
     };
+    // Tag-Zeile je Position: Chips, Eingabe (neue Tags erlaubt) und Vorschläge der gewählten Kategorie
+    const has = (r, n) => r.tags.some(x => x.toLowerCase() === n.toLowerCase());
+    const tagRow = (r, i) => { const c = cat(r.cat), sug = [...new Set([...baseTags, ...suggestTags(r.cat)])].filter(n => !has(r, n)).slice(0, 5);
+      return `<div class="qtags sptags" data-i="${i}" style="${hueStyle(c)}"><span class="qth">${ic("hash", 13)}</span>${r.tags.map(n => `<span class="tagc big sm">#${esc(n)}<button type="button" data-trm="${esc(n)}" title="Tag entfernen">${ic("x", 11, 2.4)}</button></span>`).join("")}<input class="sptin" list="alltags" placeholder="${r.tags.length ? "weiterer Tag…" : "Tag hinzufügen…"}" autocomplete="off">${sug.map(n => `<button type="button" class="tagc sug sm" data-tadd="${esc(n)}">+ #${esc(n)}</button>`).join("")}</div>`; };
+    const redrawTags = (i, focus) => { const el = d.querySelector(`.sptags[data-i="${i}"]`); if (!el) return; el.outerHTML = tagRow(rows[i], i); if (focus) d.querySelector(`.sptags[data-i="${i}"] .sptin`)?.focus(); };
+    const addTag = (i, n, focus = true) => { n = (n || "").trim().replace(/^#/, ""); if (n && !has(rows[i], n)) rows[i].tags.push(n); redrawTags(i, focus); };
+    const tagIdx = e => { const el = e.target.closest(".sptags"); return el ? Number(el.dataset.i) : null; };
+    $("#sprows", d).addEventListener("click", e => { const i = tagIdx(e); if (i == null) return; const a = e.target.closest("[data-tadd]"), x = e.target.closest("[data-trm]"); if (a) addTag(i, a.dataset.tadd); else if (x) { rows[i].tags = rows[i].tags.filter(n => n !== x.dataset.trm); redrawTags(i, true); } });
+    $("#sprows", d).addEventListener("keydown", e => { if (!e.target.classList.contains("sptin")) return; const i = tagIdx(e); if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addTag(i, e.target.value); } else if (e.key === "Backspace" && !e.target.value && rows[i].tags.length) { rows[i].tags.pop(); redrawTags(i, true); } });
+    $("#sprows", d).addEventListener("input", e => { if (e.target.classList.contains("sptin") && (!e.inputType || e.inputType === "insertReplacementText")) addTag(tagIdx(e), e.target.value); }); // Auswahl aus der Liste
+    $("#sprows", d).addEventListener("focusout", e => { if (e.target.classList.contains("sptin") && e.target.value.trim()) { const i = tagIdx(e), v = e.target.value; setTimeout(() => addTag(i, v, false)); } });
     const add = (inc, desc, pfand) => {
       const rs = rest(), fill = !rows[0].auto && Math.abs(rs) >= 0.005;
-      rows.push({ cat: pfand ? pfandCat : inc && einn ? einn.id : rows[0].cat, amt: fill ? fmtNum(Math.abs(rs)) : "", inc: fill ? rs > 0 : !!inc, desc: desc || "", pfand: !!pfand });
+      rows.push({ cat: pfand ? pfandCat : inc && einn ? einn.id : rows[0].cat, amt: fill ? fmtNum(Math.abs(rs)) : "", inc: fill ? rs > 0 : !!inc, desc: desc || "", tags: [...baseTags, ...(pfand ? ["Pfand"] : [])], pfand: !!pfand });
       draw(); const ins = d.querySelectorAll("#sprows [data-k=amt]"); ins[ins.length - 1]?.focus(); ins[ins.length - 1]?.select();
     };
     $("#spadd", d).onclick = () => add(false);
     $("#sppfand", d).onclick = () => add(true, "Pfand", true);
-    $("#sprows", d).oninput = e => { const row = e.target.closest(".ri"); if (!row) return; const r = rows[Number(row.dataset.i)], k = e.target.dataset.k; if (k === "amt" || k === "desc") { r[k] = e.target.value; if (k === "desc" && r !== rows[0] && isPfand(r.desc) && !r.pfand) { r.pfand = true; r.cat = pfandCat; row.querySelector("[data-k=cat]").value = String(pfandCat); } if (k === "amt" && r === rows[0]) r.auto = false; if (k === "amt") autoFill(); stats(); } };
-    $("#sprows", d).onchange = e => { const row = e.target.closest(".ri"); if (row && e.target.dataset.k === "cat") rows[Number(row.dataset.i)].cat = Number(e.target.value); };
+    $("#sprows", d).oninput = e => { const row = e.target.closest(".ri"); if (!row) return; const r = rows[Number(row.dataset.i)], k = e.target.dataset.k; if (k === "amt" || k === "desc") { r[k] = e.target.value; if (k === "desc" && r !== rows[0] && isPfand(r.desc) && !r.pfand) { r.pfand = true; r.cat = pfandCat; row.querySelector("[data-k=cat]").value = String(pfandCat); if (!has(r, "Pfand")) r.tags.push("Pfand"); redrawTags(Number(row.dataset.i)); } if (k === "amt" && r === rows[0]) r.auto = false; if (k === "amt") autoFill(); stats(); } };
+    $("#sprows", d).onchange = e => { const row = e.target.closest(".ri"); if (row && e.target.dataset.k === "cat") { rows[Number(row.dataset.i)].cat = Number(e.target.value); redrawTags(Number(row.dataset.i)); } };
     $("#sprows", d).onclick = e => {
       const b = e.target.closest("button[data-k]"); if (!b) return; const i = Number(b.closest(".ri").dataset.i), r = rows[i];
       if (b.dataset.k === "del") { rows.splice(i, 1); if (i === 0) rows[0].auto = false; autoFill(); draw(); return; }
       if (i === 0) r.auto = false;
       r.inc = b.dataset.k === "inc";
       if (r.pfand) r.cat = pfandCat;
-      else if (r.inc && i > 0 && !r.desc) { r.desc = "Pfand"; r.pfand = true; r.cat = pfandCat; }
+      else if (r.inc && i > 0 && !r.desc) { r.desc = "Pfand"; r.pfand = true; r.cat = pfandCat; if (!has(r, "Pfand")) r.tags.push("Pfand"); }
       else if (r.inc && einn && i > 0 && r.cat !== einn.id) r.cat = einn.id;
       autoFill(); draw();
     };
@@ -2228,11 +2282,12 @@ function splitDialog(t) {
     $("#spf", d).onsubmit = ev => {
       ev.preventDefault(); if (Math.abs(rest()) >= 0.005) return;
       DB.transactions = DB.transactions.filter(x => x.split_of !== t.id);
-      const [m, ...more] = rows, tg = t.tag_ids.map(tagName).filter(Boolean);
-      Object.assign(t, { category_id: m.cat, amount: val(m), description: withTags(m.desc.trim() || baseDesc(t.description), tg), reviewed: true });
+      d.querySelectorAll(".sptin").forEach(inp => { const v = inp.value.trim().replace(/^#/, ""), r = rows[Number(inp.closest(".sptags").dataset.i)]; if (v && r && !has(r, v)) r.tags.push(v); });
+      const ids = r => resolveTags([...r.tags, ...(r.pfand && !has(r, "Pfand") ? ["Pfand"] : [])]).map(x => x.id);
+      const [m, ...more] = rows, tid = ids(m);
+      Object.assign(t, { category_id: m.cat, amount: val(m), tag_ids: tid, description: withTags(m.desc.trim() || baseDesc(t.description), tid.map(tagName)), reviewed: true });
       if (more.length || Math.abs(val(m) - target) > 0.004) t.split = true; else delete t.split;
-      const pfandTag = rows.some(r => r.pfand) ? resolveTags(["Pfand"])[0] : null;
-      for (const r of more) { const c = { id: nextTxId(), date: t.date, description: r.desc.trim() || cat(r.cat)?.name || "Teilbuchung", amount: val(r), note: null, category_id: r.cat, account_id: t.account_id, recurring_id: null, tag_ids: [...new Set([...t.tag_ids, ...(r.pfand && pfandTag ? [pfandTag.id] : [])])], split_of: t.id }; c.description = withTags(c.description, c.tag_ids.map(tagName).filter(Boolean)); if (t.status) c.status = t.status; DB.transactions.push(c); }
+      for (const r of more) { const c = { id: nextTxId(), date: t.date, description: r.desc.trim() || cat(r.cat)?.name || "Teilbuchung", amount: val(r), note: null, category_id: r.cat, account_id: t.account_id, recurring_id: null, tag_ids: ids(r), split_of: t.id }; c.description = withTags(c.description, c.tag_ids.map(tagName).filter(Boolean)); if (t.status) c.status = t.status; DB.transactions.push(c); }
       DB.transactions.sort((x, y) => x.date.localeCompare(y.date) || x.id - y.id);
       provKeep(); closeDialog(); Store.touch("transactions", "tags"); toast(more.length ? `In ${rows.length} Buchungen aufgeteilt` : "Gespeichert");
     };
@@ -2352,24 +2407,26 @@ function discard(id, kind, info) {
   DB.bank_ack = DB.bank_ack.filter(a => !(a.id === id && (a.kind === kind || a.kind === "receipt_restore")));
   DB.bank_ack.push({ id, kind, at: todayStr(), discarded: true, ...info });
   Store.touch("bank_ack"); processInbox(); render();
+  if (kind === "receipt_done") MailSync.flush();
   toast(kind === "mail_done" ? "Ausgeblendet" : "Beleg verworfen", { label: "Rückgängig", fn: () => restoreAck(id) });
 }
 function restoreAck(id) {
   const a = DB.bank_ack.find(x => x.id === id && x.discarded); if (!a) return;
   DB.bank_ack = DB.bank_ack.filter(x => x !== a && x.of !== id);
   // Beleg: ist die PDF schon gelöscht, entfernt der Sammler TMB/erledigt in Gmail und lädt sie neu
-  if (a.kind === "receipt_done" && a.gm_id) DB.bank_ack.push({ id, kind: "receipt_restore", gm_id: a.gm_id, at: todayStr() });
+  if (a.kind === "receipt_done" && a.gm_id) { DB.bank_ack.push({ id, kind: "receipt_restore", gm_id: a.gm_id, at: todayStr() }); MailSync.mark([a.gm_id], false).catch(() => { }); }
   Store.touch("bank_ack"); processInbox(); render();
 }
 const helpStep = (n, t, d) => `<div style="display:flex;gap:12px;margin:12px 0"><span style="flex:none;width:24px;height:24px;border-radius:99px;background:var(--accent-soft,var(--hover));color:var(--accent);font-weight:800;display:grid;place-items:center;font-size:13px">${n}</span><div><b>${t}</b><div class="sub" style="margin-top:2px;line-height:1.55">${d}</div></div></div>`;
 // Anleitung für eigene Nutzer: Sammler herunterladen, FinTS-Nummer beantragen, einrichten
 function gmailPanel() {
   if (Store.mode !== "drive") return '<p class="faint" style="margin-top:8px">Braucht Google Drive als Speicher (unten „Zu Google Drive umziehen“). Mit Datenordner liest weiterhin der Sammler Gmail.</p>';
-  if (!MailSync.on()) return `<p style="margin-top:10px"><button class="btn primary" data-act="gmailon">Gmail verbinden</button></p><p class="faint" style="font-size:12.5px;margin-top:8px;line-height:1.5">Google fragt einmal nach Lesezugriff auf Gmail. Weil diese App nicht von Google geprüft ist, erscheint dabei „Google hat diese App nicht überprüft“ → „Erweitert“ → „Weiter“. Danach liest der Tracker die letzten ${MAIL_DAYS} Tage beim Öffnen und alle 30 Minuten.</p>`;
+  if (!MailSync.on()) return `<p style="margin-top:10px"><button class="btn primary" data-act="gmailon">Gmail verbinden</button></p><p class="faint" style="font-size:12.5px;margin-top:8px;line-height:1.5">Google fragt einmal nach Zugriff auf Gmail: lesen, und erledigte Belege bekommen dort das Label „TMB/erledigt“. Weil diese App nicht von Google geprüft ist, erscheint dabei „Google hat diese App nicht überprüft“ → „Erweitert“ → „Weiter“. Danach liest der Tracker die letzten ${MAIL_DAYS} Tage beim Öffnen und alle 30 Minuten.</p>`;
   const d = MailSync.data, when = d ? new Date(d.run_at).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" }) : "noch nie";
   const st = MailSync.running ? '<span class="pill">läuft …</span>' : !MailSync.granted() ? '<span class="pill bad">Freigabe fehlt</span>' : d?.status === "error" ? `<span class="pill bad">Fehler</span> ${esc(d.message)}` : d ? '<span class="pill ok">ok</span>' : "";
   return `<p style="margin-top:10px;line-height:1.6">Letzter Abruf: <b>${when}</b> ${st}${d?.counts ? `<br><span class="faint">Neu: ${d.counts.receipts} Belege, ${d.counts.paypal} PayPal, ${d.counts.orders} Bestellungen, ${d.counts.mails} Mails · gesamt ${(d.receipts || []).length} offene Belege</span>` : ""}</p>
     <p style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${MailSync.granted() ? `<button class="btn sm" data-act="gmailrun"${MailSync.running ? " disabled" : ""}>Jetzt abrufen</button>` : '<button class="btn sm primary" data-act="gmailon">Freigabe erteilen</button>'}<button class="btn sm ghost" data-act="gmailoff">Ausschalten</button></p>
+    ${MailSync.granted() && !MailSync.canMark() ? '<p class="warnbox" style="margin-top:10px">Zugeordnete und verworfene Belege bekommen in Gmail das Label „TMB/erledigt“. Dafür braucht der Tracker einmal eine erweiterte Freigabe. <button class="btn sm primary" data-act="gmailon">Freigabe erweitern</button></p>' : ""}
     <p class="faint" style="font-size:12.5px;margin-top:8px">Solange das an ist, nutzt der Tracker nur diese Gmail-Daten. Im Sammler kann <code>[gmail] address</code> dann leer bleiben.</p>`;
 }
 function collectorGuide() {
